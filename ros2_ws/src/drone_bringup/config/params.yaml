@@ -1,0 +1,41 @@
+# Shared parameters. Override per launch with `params_file:=...`.
+mock_driver:
+  ros__parameters:
+    rate_hz: 30.0
+    camera_pitch_deg: -90.0      # -90 down-facing; set 0.0 to emulate Tello's forward camera
+    marker_length_m: 0.15
+    target_xy: [2.0, 0.5]
+    target_vel_xy: [0.0, 0.0]    # e.g. [0.2, 0.0] for a moving target
+    latency_frames: 3
+    detection_dropout_prob: 0.0
+vision_node:
+  ros__parameters:
+    marker_length_m: 0.15
+    target_id: 0
+    publish_debug: true
+estimator_node:
+  ros__parameters:
+    camera_pitch_deg: -90.0
+    accel_std: 0.5
+controller_node:
+  ros__parameters:
+    delivery_mode: land          # 'land' = land on the target (current goal); 'release' = drop payload (later)
+    hover_height: 1.0
+    approach_offset_xyz: [0.0, 0.0, 1.0]   # desired drone pose relative to target during APPROACH/ALIGN
+    descent_rate: 0.25           # m/s during DESCEND
+    touchdown_height: 0.25       # hand over to the drone's autoland below this height
+    blind_height: 0.6            # below this the target may leave the camera view; trust the filter
+    lead_time: 0.0               # predictive control: set > 0 for moving targets
+    kff: 0.0                     # velocity feed-forward gain (1.0 to track moving targets)
+    commit_radius: 0.10          # horizontal error required to commit (descend / release)
+    commit_std_max: 0.08         # uncertainty gate on xy std
+    align_hold_time: 1.0
+actuator_node:
+  ros__parameters:
+    backend: mock
+tello_driver:
+  ros__parameters:
+    max_speed_mps: 1.0
+    # Replace after calibration (scripts/calibrate_camera.py):
+    camera_matrix: [920.0, 0.0, 480.0, 0.0, 920.0, 360.0, 0.0, 0.0, 1.0]
+    dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]

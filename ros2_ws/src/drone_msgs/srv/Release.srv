@@ -1,0 +1,4 @@
+bool open      # true = release payload, false = close/latch
+---
+bool success
+string message
