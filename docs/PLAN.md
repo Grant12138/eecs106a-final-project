@@ -148,7 +148,7 @@ Bag every flight: PX4 topics, detections, estimates, low-rate images.
 |---|---|---|
 | Platform & Calibration | Pi setup, RTK, uXRCE-DDS link, sensor calibration, flight-test logistics | Grant |
 | Perception | Detector, exposure settings, tuning on the replica | |
-| Localization | Continuously localize the drone relative to the target | |
+| Localization | Continuously localize the drone relative to the target | Zimu |
 | Mission & control | Implement the mission state machine (see above) | |
 | Simulation Testing | Gazebo world and target, bag replay, metrics, test procedures | Grant |
 
