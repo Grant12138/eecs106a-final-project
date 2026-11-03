@@ -1,0 +1,32 @@
+target_estimator:
+  ros__parameters:
+    # camera_info YAML at the processing resolution (1280x720). Set from the launch file.
+    camera_calibration: ""
+
+    # Camera -> body FRD rotation, row-major. Default: down-facing, image top toward the nose
+    # (x_cam = y_body, y_cam = -x_body, z_cam = z_body). Verify with the tilt test.
+    R_bc: [0.0, -1.0, 0.0,
+           1.0,  0.0, 0.0,
+           0.0,  0.0, 1.0]
+    t_bc: [0.0, 0.0, 0.0]          # camera position in body FRD, m (tape measure)
+    origin_height_above_ground: 0.0  # PX4 local-position origin above the ground when landed, m
+
+    # Measurement noise (PLAN error budget)
+    angle_std_deg: 1.0             # attitude + mount angle error
+    height_std: 0.5                # altitude error, m
+    max_angular_rate_dps: 60.0     # skip detections taken while rotating faster than this
+    min_ray_down: 0.1              # skip rays within ~6 deg of the horizon
+
+    # Filter
+    gate_sigma: 3.0
+    n_valid: 5
+    reset_after: 5
+    process_noise: 0.01            # m^2/s
+
+    publish_rate: 10.0
+
+    # Unversioned names; the node appends _v<N> for versioned px4_msgs
+    # (v1.17: vehicle_local_position -> /fmu/out/vehicle_local_position_v1)
+    topic_attitude: /fmu/out/vehicle_attitude
+    topic_local_position: /fmu/out/vehicle_local_position
+    topic_land_detected: /fmu/out/vehicle_land_detected
