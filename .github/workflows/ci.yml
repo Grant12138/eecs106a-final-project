@@ -22,7 +22,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install apt dependencies
         run: |
@@ -42,7 +42,7 @@ jobs:
 
       - name: Cache px4_msgs
         id: px4-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             src/px4_msgs
