@@ -21,30 +21,37 @@ Deferred until landing works: autonomous search over an area, human tracking.
 | Terrain | Flat throughout |
 | Site | Outdoors with GPS/RTK; safety pilot with RC override |
 | Airframe | Holybro X500 V2, Pixhawk 6C, RTK GPS; already flying manually |
-| Compute | Raspberry Pi 5 |
+| Compute | Raspberry Pi 4, Ubuntu 24.04 |
 | Camera | Arducam IMX708 wide (102° H × 67° V), fixed focus, mounted beneath the airframe pointing down |
-| Software | Current stable PX4, ROS 2 Jazzy on Ubuntu 24.04. ROS code would send commands to the flight controller via XRCE-DDS bridge |
+| Software | PX4 v1.17 (custom build adding the `crsf_rc` driver), ROS 2 Jazzy. ROS nodes talk to PX4 over the uXRCE-DDS bridge |
+| Flight controller ports | TELEM2: Pi GPIO UART (`/dev/ttyAMA0`), uXRCE-DDS at 921600 baud. TELEM3: RadioMaster RP4 ELRS receiver, CRSF with telemetry |
 
 ## Architecture
 
 | Node | Does | Subscribes | Publishes |
 |---|---|---|---|
-| `target_detector` | Captures frames (libcamera), runs CV, stamps each detection with exposure time | camera | `TargetDetection`, throttled debug image |
-| `target_estimator` | Pixel → ray → ground point in local NED; filters over time | `TargetDetection`, `VehicleAttitude`, `VehicleLocalPosition` | `TargetEstimate` |
+| `camera` | `camera::CameraNode` from the `camera_ros` package (standalone executable: `camera_node`). Drives the camera through libcamera; stamps each image with its capture time | | `/camera/image_raw`, `/camera/camera_info`, per-frame camera settings on `/diagnostics` |
+| `target_detector` | Runs the CV on the newest frame (queue depth 1); keeps the image stamp | `/camera/image_raw` | `TargetDetection` every frame (with a `detected` flag), throttled debug image |
+| `target_estimator` | Ray → ground point in local NED; filters over time | `TargetDetection`, `VehicleAttitude`, `VehicleLocalPosition` | `TargetEstimate` |
 | `mission` | Offboard state machine and safety checks | `TargetEstimate`, `VehicleLocalPosition`, `VehicleStatus` | `OffboardControlMode`, `TrajectorySetpoint`, `VehicleCommand` |
 | `MicroXRCEAgent` | Bridges ROS 2 ↔ PX4 over serial (TELEM2, 921600 baud) | | |
 
-Capture and CV run in one process so full frames never go through DDS. PX4 topics need best-effort QoS on the ROS side.
+- `camera` and `target_detector` are C++ components in one `component_container_mt` with intra-process communication, so frames are handed over by pointer, never serialized.
+- The estimator and mission are separate Python processes: their messages are small, and the mission keeps running if perception crashes.
+- `TargetDetection` carries the undistorted center as a ray `(x, y)` (meaning `[x, y, 1]`), so the estimator starts from the ray.
+- PX4 topics need best-effort QoS on the ROS side. PX4 v1.17 suffixes topics of versioned messages: `/fmu/out/vehicle_status_v1`, `/fmu/out/vehicle_local_position_v1` (`vehicle_attitude` has no suffix). Copy names from `ros2 topic list`.
 
 ```
-docs/                  plan, test procedures, calibration notes
-src/
-  landing_interfaces/  TargetDetection.msg, TargetEstimate.msg
-  landing_perception/  target_detector, target_estimator
-  landing_mission/     mission state machine
-  landing_bringup/     launch files, params (YAML), calibration files
-sim/                   Gazebo target model and world
-tools/                 calibration, bag replay, detector-on-images
+docs/                    plan, test procedures, calibration notes
+ros_ws/                  colcon workspace (pixi.toml: Mac-only dev environment, not committed)
+  src/
+    perception/          C++: bullseye_detector library (OpenCV only), detect_image tool, target_detector component
+    estimation/          Python: target_estimator
+    landing_interfaces/  TargetDetection.msg, TargetEstimate.msg
+    landing_mission/     Python: mission state machine
+    landing_bringup/     launch files, params (YAML), calibration files
+sim/                     Gazebo target model and world
+tools/                   calibration, bag replay
 ```
 
 Pin `px4_msgs` to the flashed PX4 version (v1.17).
@@ -53,12 +60,14 @@ Pin `px4_msgs` to the flashed PX4 version (v1.17).
 
 Process at 1280×720, downscaled from the 2304×1296 binned mode, which keeps the full field of view (the 1536×864 mode is cropped). Assuming equal band widths, each red or white band is ~23 cm: ~8 px at 15 m in 1280×720, but only ~4 px in 640×360, where the bands blur together.
 
-1. Lock exposure and white balance, tuned on site with the replica.
+1. Lock exposure and white balance, tuned on site with the replica: let auto-exposure and auto white balance settle, read the values from `/diagnostics`, then fix them (see Camera setup).
 2. Find the white square, then search for red only inside it.
-3. Red mask: brightness-normalized redness, e.g. `(r − max(g, b)) / brightness`, or HSV with the hue wrap. Morphological open/close.
-4. Contours with hierarchy; undistort the contour points; `cv2.fitEllipse` on each.
-5. Group ellipses that share a center. Score each group on: number of nested edges, radius ratios vs. the target spec, size vs. expected size at the current altitude, consistent shape, distance from where the GPS coordinate projects into the image.
+3. Red mask (implemented): redness = `(R − max(G, B)) / R`, ignoring pixels with R < 40; per-frame Otsu threshold, never below 0.25; morphological open then close with a 3 px kernel.
+4. Contours with hierarchy; undistort the contour points; `cv::fitEllipse` on each.
+5. Group ellipses that share a center. Score each group on: number of nested edges, radius ratios vs. the target spec, size vs. expected size at the current altitude, consistent shape, distance from where the GPS coordinate projects into the image. Check each fit by the fraction of contour points on the fitted ellipse and of the ellipse on edges (He et al., *Drones* 7(3):209, 2023).
 6. Center pixel = center of the innermost well-fit ring.
+
+Code: `perception` builds the detector as a ROS-free library (`bullseye_detector`), so it runs on a laptop. The `detect_image` tool runs it on one photo, prints the result and timing, and saves the redness, mask and overlay images. The ROS component wraps the library.
 
 v1 (week 2) is steps 1–3 plus the centroid of the red pixels. v2 (week 3) adds the ellipse grouping.
 
@@ -67,6 +76,24 @@ v1 (week 2) is steps 1–3 plus the centroid of the red pixels. v2 (week 3) adds
 | 12 → 4 m | Whole target | Ellipse group, cross-checked with red centroid |
 | 4 → 2 m | Outer rings cut off by the frame | Inner rings that are still whole |
 | < 2 m | Hand off to PX4 Land mode | Last estimate |
+
+## Camera setup (Pi)
+
+- **Driver:** `camera_ros` 0.7.0, built from source in `~/camera_ws` against Ubuntu's libcamera 0.2.0 (`libcamera-dev`, `libcamera-ipa`). The user must be in the `video` group. Our workspace overlays `~/camera_ws`.
+- **Avoid the ROS binaries.** Keep `ros-jazzy-camera-ros` and `ros-jazzy-libcamera` uninstalled: their Raspberry Pi IPA module fails the signature check, runs in an isolated process, and crashes (`A list of V4L2 controls requires a ControlInfoMap`; camera_ros issue #140). Run rosdep with `--skip-keys="camera_ros libcamera"`.
+- **Local patch:** in `src/ParameterHandler.cpp`, line 224, change `LIBCAMERA_VER_GE(0, 2, 0)` to `LIBCAMERA_VER_GE(0, 3, 0)`. `ControlList::MergePolicy` only exists from libcamera 0.3.
+- **Parameters:**
+
+  | Parameter | Value |
+  |---|---|
+  | `sensor_mode` | `"2304:1296"` |
+  | Output size | `width: 1280`, `height: 720` |
+  | `format` | `RGB888`; check that the image `encoding` is `bgr8` |
+  | `FrameDurationLimits` | `[33333, 33333]` (30 fps) |
+  | Exposure | `AeEnable: false`, `ExposureTime` (µs), `AnalogueGain`. libcamera 0.2 has no `ExposureTimeMode`. |
+  | White balance | `AwbEnable: false`, `ColourGains: [red, blue]` |
+
+- **Timestamps:** `header.stamp` is the sensor capture time (when the first row starts exposing), converted by `camera_ros` to ROS time.
 
 ## Estimation
 
@@ -113,7 +140,7 @@ Safety: the safety pilot can switch to Position mode at any time. Setpoints and 
 - **Intrinsics:** ChArUco board in the exact flight sensor mode and resolution. Compare rational and fisheye models; aim for < 0.5 px RMS.
 - **Extrinsics:** rotation from the mount, offset by tape measure, both verified by the tilt test.
 - **PX4:** RTK base and rover, GPS antenna offset (`EKF2_GPS_POS_*`), uXRCE-DDS client on TELEM2.
-- **Timing:** map libcamera's `SensorTimestamp` onto the clock of PX4 message timestamps; measure detection latency.
+- **Timing:** image stamps are already capture time in ROS time. Still to check: which clock the `px4_msgs` `timestamp` field uses, so the estimator can match detections to PX4 attitude and position. Also measure detection latency, and whether the first-row timestamp needs a fixed offset.
 
 ## Testing ladder
 
@@ -134,7 +161,7 @@ Bag every flight: PX4 topics, detections, estimates, low-rate images.
 
 | Week | Dates | Work | Milestone |
 |---|---|---|---|
-| 1 | Oct 26 – Nov 1 | Pi 5 OS, ROS 2, camera node, uXRCE-DDS link; SITL setup; print 1:5 target; intrinsics | Pi receives PX4 topics and timestamped frames; SITL drone flies Offboard |
+| 1 | Oct 26 – Nov 1 | Pi 4 OS, ROS 2, camera node, uXRCE-DDS link; SITL setup; print 1:5 target; intrinsics | Pi receives PX4 topics and timestamped frames; SITL drone flies Offboard |
 | 2 | Nov 2 – 8 | Detector v1, estimator, mission state machine; Gazebo target | Vision landing in SITL |
 | 3 | Nov 9 – 15 | Detector v2, timing, tilt test, logging flight | Estimate holds still in tilt test and in flight logs |
 | 4 | Nov 16 – 22 | Ladder steps 5–6 on hardware | Aligned hover over target |
@@ -156,9 +183,9 @@ Bag every flight: PX4 topics, detections, estimates, low-rate images.
 
 | Risk | Mitigation |
 |---|---|
-| Camera stack on Ubuntu + Pi 5 | Do it in week 1; fallback is Raspberry Pi OS with ROS 2 in Docker |
+| An update breaks the camera stack (kernel, libcamera, camera_ros) | Working setup recorded under Camera setup. Before flight testing, `apt-mark hold` the kernel and libcamera packages and turn off unattended upgrades |
 | Attitude/timing mismatch | Tilt test; use detections only when the angular rate is low |
 | Lighting and color shifts | Exposure and white balance locked and tuned on site; normalized redness |
 | Rings blur at altitude | 1280×720 or a full-resolution crop around the target; red-centroid fallback |
 | Limited flight time (weather, field access) | Book recurring field slots; lean on SITL and bag replay |
-| Pi brownout | Dedicated 5 V / 5 A supply |
+| Pi brownout or overheating (both slow the CPU) | Dedicated 5 V / 3 A supply and a working fan; `vcgencmd get_throttled` should read `0x0` |
