@@ -19,10 +19,17 @@ int main(int argc, char ** argv)
   const std::string input_path = argv[1];
   const std::string output_prefix = (argc == 3) ? argv[2] : "detect";
 
-  const cv::Mat bgr = cv::imread(input_path, cv::IMREAD_COLOR);
+  cv::Mat bgr = cv::imread(input_path, cv::IMREAD_COLOR);
   if (bgr.empty()) {
     std::cerr << "Could not read " << input_path << "\n";
     return 1;
+  }
+
+  // Rescale to 1280 by 720, resolution used during flight
+  constexpr int kFlightWidth = 1280;
+  if (bgr.cols > kFlightWidth) {
+    const double scale = static_cast<double>(kFlightWidth) / bgr.cols;
+    cv::resize(bgr, bgr, cv::Size(), scale, scale, cv::INTER_AREA);
   }
 
   perception::BullseyeDetectorConfig config;
@@ -37,9 +44,9 @@ int main(int argc, char ** argv)
 
   // Overlay: contours in green, fitted ellipses in blue, and detected center as a red cross
   cv::Mat overlay = bgr.clone();
-  cv::drawContours(overlay, debug.contours, -1, cv::Scalar(0, 255, 0), 1);
+  cv::drawContours(overlay, debug.contours, -1, cv::Scalar(0, 255, 0), 3);
   for (const auto & ellipse : debug.ellipses) {
-    cv::ellipse(overlay, ellipse, cv::Scalar(255, 0, 0), 2);
+    cv::ellipse(overlay, ellipse, cv::Scalar(255, 0, 0), 5);
   }
 
   if (detection) {
@@ -52,6 +59,7 @@ int main(int argc, char ** argv)
   }
   std::cout << "detect() took " << elapsed_ms << " ms\n";
   std::cout << "redness threshold: " << debug.red_threshold << " / 255\n";
+  std::cout << "contours: " << debug.contours.size() << "\n";
 
   cv::imwrite(output_prefix + "_overlay.png", overlay);
   if (!debug.redness.empty()) {

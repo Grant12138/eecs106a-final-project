@@ -1,6 +1,7 @@
 #include "perception/bullseye_detector.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 #include <opencv2/imgproc.hpp>
 
@@ -62,6 +63,34 @@ RedMask make_red_mask(const cv::Mat & bgr, const BullseyeDetectorConfig & config
   return result;
 }
 
+using Contour = std::vector<cv::Point>;
+
+bool touches_image_border(const Contour & contour, const cv::Size & image_size)
+{
+  for (const cv::Point & point : contour) {
+    if (point.x == 0 || point.y == 0 || point.x == image_size.width - 1 ||
+      point.y == image_size.height - 1)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<Contour> find_contours(const cv::Mat & mask, int min_points)
+{
+  std::vector<Contour> all_contours;
+  cv::findContours(mask, all_contours, cv::RETR_LIST, cv::CHAIN_APPROX_NONE);
+
+  std::vector<Contour> contours;
+  for (Contour & contour : all_contours) {
+    const bool big_enough = static_cast<int>(contour.size()) >= min_points;
+    if (big_enough && !touches_image_border(contour, mask.size())) {
+      contours.push_back(std::move(contour));
+    }
+  }
+  return contours;
+}
 }  // namespace
 
 BullseyeDetector::BullseyeDetector(const BullseyeDetectorConfig & config)
@@ -76,10 +105,12 @@ std::optional<BullseyeDetection> BullseyeDetector::detect(
   }
 
   const RedMask red = make_red_mask(bgr, config_);
+  const std::vector<Contour> contours = find_contours(red.mask, config_.min_contour_points);
   if (debug) {
     debug->redness = red.redness;
     debug->red_threshold = red.threshold;
     debug->red_mask = red.mask;
+    debug->contours = contours;
   }
 
   return std::nullopt;
