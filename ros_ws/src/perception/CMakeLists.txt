@@ -8,7 +8,7 @@ endif()
 # find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp_components REQUIRED)
-find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs calib3d)
 
 add_library(bullseye_detector STATIC
   src/bullseye_detector.cpp
@@ -17,7 +17,7 @@ target_compile_features(bullseye_detector PUBLIC cxx_std_17)
 target_include_directories(bullseye_detector PUBLIC include)
 target_link_libraries(bullseye_detector
   PUBLIC opencv_core
-  PRIVATE opencv_imgproc
+  PRIVATE opencv_imgproc opencv_calib3d
 )
 set_target_properties(bullseye_detector PROPERTIES POSITION_INDEPENDENT_CODE on)
 

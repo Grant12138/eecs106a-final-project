@@ -15,7 +15,8 @@ struct BullseyeDetectorConfig
   double min_redness = 0.25;
   int morph_kernel_size = 3;
   int min_contour_points = 20;
-  double max_axis_ratio = 1.5;
+  double max_axis_ratio = 2.5;
+  double max_fit_error = 0.03;
 
   cv::Matx33d camera_matrix = cv::Matx33d::eye();
   std::vector<double> dist_coeffs;

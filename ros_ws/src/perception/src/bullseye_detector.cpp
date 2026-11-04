@@ -2,7 +2,10 @@
 
 #include <stdexcept>
 #include <utility>
+#include <algorithm>
+#include <cmath>
 
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 
 namespace perception
@@ -91,6 +94,78 @@ std::vector<Contour> find_contours(const cv::Mat & mask, int min_points)
   }
   return contours;
 }
+
+using UndistortedContour = std::vector<cv::Point2f>;
+
+std::vector<UndistortedContour> undistort_contours(
+  const std::vector<Contour> & contours,
+  const cv::Matx33d & camera_matrix, const std::vector<double> & dist_coeffs)
+{
+  std::vector<UndistortedContour> undistorted;
+  undistorted.reserve(contours.size());
+  for (const Contour & contour : contours) {
+    const UndistortedContour points(contour.begin(), contour.end());
+    UndistortedContour corrected;
+    cv::undistortPoints(
+      points, corrected, camera_matrix, dist_coeffs, cv::noArray(),
+      camera_matrix);
+    undistorted.push_back(std::move(corrected));
+  }
+  return undistorted;
+}
+
+double ellipse_fit_error_px(const UndistortedContour & contour, const cv::RotatedRect & ellipse)
+{
+  const double semi_width = ellipse.size.width / 2.0;
+  const double semi_height = ellipse.size.height / 2.0;
+  const double mean_radius = (semi_width + semi_height) / 2.0;
+  const double angle_rad = ellipse.angle * CV_PI / 180.0;
+  const double cos_angle = std::cos(angle_rad);
+  const double sin_angle = std::sin(angle_rad);
+
+  double sum_squared = 0.0;
+  for (const cv::Point2f & point : contour) {
+    const double dx = point.x - ellipse.center.x;
+    const double dy = point.y - ellipse.center.y;
+    const double along_width = (dx * cos_angle + dy * sin_angle) / semi_width;
+    const double along_height = (-dx * sin_angle + dy * cos_angle) / semi_height;
+    const double error = (std::hypot(along_width, along_height) - 1.0) * mean_radius;
+    sum_squared += error * error;
+  }
+
+  return std::sqrt(sum_squared / contour.size());
+}
+
+bool is_good_ellipse(
+  const UndistortedContour & contour,
+  const cv::RotatedRect & ellipse,
+  const BullseyeDetectorConfig & config
+)
+{
+  const double long_axis = std::max(ellipse.size.width, ellipse.size.height);
+  const double short_axis = std::min(ellipse.size.width, ellipse.size.height);
+  if (!(short_axis > 0.0) || long_axis / short_axis > config.max_axis_ratio) {return false;}
+
+  const double mean_radius = (long_axis + short_axis) / 4.0;
+  const double allowed_error_px = std::max(1.0, config.max_fit_error * mean_radius);
+  return ellipse_fit_error_px(contour, ellipse) <= allowed_error_px;
+}
+
+std::vector<cv::RotatedRect> fit_ellipses(
+  const std::vector<UndistortedContour> & contours,
+  const BullseyeDetectorConfig & config
+)
+{
+  std::vector<cv::RotatedRect> ellipses;
+  for (const UndistortedContour & contour : contours) {
+    if (contour.size() < 5) {continue;}
+    const cv::RotatedRect ellipse = cv::fitEllipse(contour);
+    if (is_good_ellipse(contour, ellipse, config)) {ellipses.push_back(ellipse);}
+  }
+
+  return ellipses;
+}
+
 }  // namespace
 
 BullseyeDetector::BullseyeDetector(const BullseyeDetectorConfig & config)
@@ -106,11 +181,16 @@ std::optional<BullseyeDetection> BullseyeDetector::detect(
 
   const RedMask red = make_red_mask(bgr, config_);
   const std::vector<Contour> contours = find_contours(red.mask, config_.min_contour_points);
+  const std::vector<UndistortedContour> undistorted = undistort_contours(
+    contours,
+    config_.camera_matrix, config_.dist_coeffs);
+  const std::vector<cv::RotatedRect> ellipses = fit_ellipses(undistorted, config_);
   if (debug) {
     debug->redness = red.redness;
     debug->red_threshold = red.threshold;
     debug->red_mask = red.mask;
     debug->contours = contours;
+    debug->ellipses = ellipses;
   }
 
   return std::nullopt;

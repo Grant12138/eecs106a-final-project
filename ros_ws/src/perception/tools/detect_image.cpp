@@ -60,6 +60,7 @@ int main(int argc, char ** argv)
   std::cout << "detect() took " << elapsed_ms << " ms\n";
   std::cout << "redness threshold: " << debug.red_threshold << " / 255\n";
   std::cout << "contours: " << debug.contours.size() << "\n";
+  std::cout << "ellipses: " << debug.ellipses.size() << "\n";
 
   cv::imwrite(output_prefix + "_overlay.png", overlay);
   if (!debug.redness.empty()) {
