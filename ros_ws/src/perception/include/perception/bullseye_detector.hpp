@@ -18,6 +18,8 @@ struct BullseyeDetectorConfig
   double max_axis_ratio = 2.5;
   double max_fit_error = 0.03;
   double max_center_offset = 0.15;
+  int min_edges = 3;
+  int expected_edges = 9;
 
   cv::Matx33d camera_matrix = cv::Matx33d::eye();
   std::vector<double> dist_coeffs;

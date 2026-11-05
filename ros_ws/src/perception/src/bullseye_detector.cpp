@@ -206,6 +206,46 @@ std::vector<cv::RotatedRect> find_target_ellipses(
   return best;
 }
 
+cv::Point2d ray_to_raw_pixel(
+  const cv::Point2d & ray,
+  const cv::Matx33d & camera_matrix,
+  const std::vector<double> & dist_coeffs
+)
+{
+  const std::vector<cv::Point3d> rays{{ray.x, ray.y, 1.0}};
+  std::vector<cv::Point2d> pixels;
+  cv::projectPoints(
+    rays, cv::Vec3d(0.0, 0.0, 0.0), cv::Vec3d(0.0, 0.0, 0.0), camera_matrix,
+    dist_coeffs, pixels);
+
+  return pixels[0];
+}
+
+BullseyeDetection make_detection(
+  const std::vector<cv::RotatedRect> & target_ellipses,
+  const BullseyeDetectorConfig & config
+)
+{
+  const cv::Point2d center = target_ellipses.front().center;
+  const cv::Matx33d & camera_matrix = config.camera_matrix;
+
+  BullseyeDetection detection;
+  detection.center_normalized = cv::Point2d(
+    (center.x - camera_matrix(0, 2)) / camera_matrix(0, 0),
+    (center.y - camera_matrix(1, 2)) / camera_matrix(1, 1)
+  );
+  detection.center_px = ray_to_raw_pixel(
+    detection.center_normalized, camera_matrix,
+    config.dist_coeffs);
+  detection.num_edges = static_cast<int>(target_ellipses.size());
+  detection.outer_radius_px = ellipse_radius(target_ellipses.back());
+  detection.confidence = std::min(
+    1.0,
+    static_cast<double>(detection.num_edges) / config.expected_edges);
+
+  return detection;
+}
+
 }  // namespace
 
 BullseyeDetector::BullseyeDetector(const BullseyeDetectorConfig & config)
@@ -236,7 +276,10 @@ std::optional<BullseyeDetection> BullseyeDetector::detect(
     debug->target_ellipses = target_ellipses;
   }
 
-  return std::nullopt;
+  const int num_edges = static_cast<int>(target_ellipses.size());
+  if (num_edges == 0 || num_edges < config_.min_edges) {return std::nullopt;}
+
+  return make_detection(target_ellipses, config_);
 }
 
 }  // namespace perception
