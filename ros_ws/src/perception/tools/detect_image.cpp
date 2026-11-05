@@ -48,6 +48,9 @@ int main(int argc, char ** argv)
   for (const auto & ellipse : debug.ellipses) {
     cv::ellipse(overlay, ellipse, cv::Scalar(255, 0, 0), 5);
   }
+  for (const auto & ellipse : debug.target_ellipses) {
+    cv::ellipse(overlay, ellipse, cv::Scalar(0, 255, 255), 5);
+  }
 
   if (detection) {
     cv::drawMarker(overlay, detection->center_px, cv::Scalar(0, 0, 255), cv::MARKER_CROSS, 30, 2);
@@ -61,6 +64,7 @@ int main(int argc, char ** argv)
   std::cout << "redness threshold: " << debug.red_threshold << " / 255\n";
   std::cout << "contours: " << debug.contours.size() << "\n";
   std::cout << "ellipses: " << debug.ellipses.size() << "\n";
+  std::cout << "target ellipses: " << debug.target_ellipses.size() << "\n";
 
   cv::imwrite(output_prefix + "_overlay.png", overlay);
   if (!debug.redness.empty()) {

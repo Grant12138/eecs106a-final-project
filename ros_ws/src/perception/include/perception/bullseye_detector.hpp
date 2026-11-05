@@ -17,6 +17,7 @@ struct BullseyeDetectorConfig
   int min_contour_points = 20;
   double max_axis_ratio = 2.5;
   double max_fit_error = 0.03;
+  double max_center_offset = 0.15;
 
   cv::Matx33d camera_matrix = cv::Matx33d::eye();
   std::vector<double> dist_coeffs;
@@ -38,6 +39,7 @@ struct DebugInfo
   cv::Mat red_mask;
   std::vector<std::vector<cv::Point>> contours;
   std::vector<cv::RotatedRect> ellipses;
+  std::vector<cv::RotatedRect> target_ellipses;
 };
 
 class BullseyeDetector

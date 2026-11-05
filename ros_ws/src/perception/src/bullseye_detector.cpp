@@ -166,6 +166,46 @@ std::vector<cv::RotatedRect> fit_ellipses(
   return ellipses;
 }
 
+double ellipse_radius(const cv::RotatedRect & ellipse)
+{
+  return (ellipse.size.width + ellipse.size.height) / 4.0;
+}
+
+bool is_next_edge(
+  const cv::RotatedRect & inner,
+  const cv::RotatedRect & outer,
+  const BullseyeDetectorConfig & config
+)
+{
+  const double center_distance = cv::norm(outer.center - inner.center);
+  const double allowed_px = std::max(2.0, config.max_center_offset * ellipse_radius(outer));
+  return center_distance <= allowed_px;
+}
+
+std::vector<cv::RotatedRect> find_target_ellipses(
+  std::vector<cv::RotatedRect> ellipses,
+  const BullseyeDetectorConfig & config
+)
+{
+  std::sort(
+    ellipses.begin(), ellipses.end(),
+    [](const cv::RotatedRect & a, const cv::RotatedRect & b) {
+      return ellipse_radius(a) < ellipse_radius(b);
+    }
+  );
+
+  std::vector<cv::RotatedRect> best;
+  for (size_t start = 0; start < ellipses.size(); ++start) {
+    std::vector<cv::RotatedRect> group{ellipses[start]};
+    for (size_t next = start + 1; next < ellipses.size(); ++next) {
+      if (is_next_edge(group.back(), ellipses[next], config)) {group.push_back(ellipses[next]);}
+    }
+    if (group.size() > best.size()) {best = std::move(group);}
+  }
+
+  return best;
+}
+
 }  // namespace
 
 BullseyeDetector::BullseyeDetector(const BullseyeDetectorConfig & config)
@@ -185,12 +225,15 @@ std::optional<BullseyeDetection> BullseyeDetector::detect(
     contours,
     config_.camera_matrix, config_.dist_coeffs);
   const std::vector<cv::RotatedRect> ellipses = fit_ellipses(undistorted, config_);
+  const std::vector<cv::RotatedRect> target_ellipses = find_target_ellipses(ellipses, config_);
+
   if (debug) {
     debug->redness = red.redness;
     debug->red_threshold = red.threshold;
     debug->red_mask = red.mask;
     debug->contours = contours;
     debug->ellipses = ellipses;
+    debug->target_ellipses = target_ellipses;
   }
 
   return std::nullopt;
