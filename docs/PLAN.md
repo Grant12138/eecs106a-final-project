@@ -15,7 +15,7 @@ Deferred until landing works: autonomous search over an area, human tracking.
 | | |
 |---|---|
 | Success | Drone lands ≤ 1 m from bullseye center |
-| Target | White square with a red center dot and 5 red concentric rings, ~5 m diameter. |
+| Target | White square with a red center dot and 4 red concentric rings (9 red/white edges), ~5 m diameter. |
 | Target coordinate | The GPS coordinate of a point somewhere on the target will be provided |
 | Altitude | Fly below 15 m above takeoff for baseline stack |
 | Terrain | Flat throughout |
@@ -58,14 +58,14 @@ Pin `px4_msgs` to the flashed PX4 version (v1.17).
 
 ## Perception
 
-Process at 1280×720, downscaled from the 2304×1296 binned mode, which keeps the full field of view (the 1536×864 mode is cropped). Assuming equal band widths, each red or white band is ~23 cm: ~8 px at 15 m in 1280×720, but only ~4 px in 640×360, where the bands blur together.
+Process at 1280×720, downscaled from the 2304×1296 binned mode, which keeps the full field of view (the 1536×864 mode is cropped). Each red or white band is ~29 cm: ~10 px at 15 m in 1280×720, but only ~5 px in 640×360, where the bands are more likely to blur together. Edge radii are about (2k − 1)/17 of the outer radius, k = 1…9, measured from photos of the target.
 
 1. Lock exposure and white balance, tuned on site with the replica: let auto-exposure and auto white balance settle, read the values from `/diagnostics`, then fix them (see Camera setup).
 2. Find the white square, then search for red only inside it.
 3. Red mask (implemented): redness = `(R − max(G, B)) / R`, ignoring pixels with R < 40; per-frame Otsu threshold, never below 0.25; morphological open then close with a 3 px kernel.
-4. Contours with hierarchy; undistort the contour points; `cv::fitEllipse` on each.
-5. Group ellipses that share a center. Score each group on: number of nested edges, radius ratios vs. the target spec, size vs. expected size at the current altitude, consistent shape, distance from where the GPS coordinate projects into the image. Check each fit by the fraction of contour points on the fitted ellipse and of the ellipse on edges (He et al., *Drones* 7(3):209, 2023).
-6. Center pixel = center of the innermost well-fit ring.
+4. Find every contour (`RETR_LIST`), dropping small ones and ones that touch the frame edge; undistort the contour points; `cv::fitEllipse` on each. Reject a fit if its axis ratio is above 2.5 or its RMS error is above 3% of the radius, never below 1 px (adapted from He et al., *Drones* 7(3):209, 2023, which counts exact pixel overlap instead).
+5. Group ellipses that share a center: starting from each ellipse, walk outward, adding an ellipse if its center is within 15% of its radius, never below 2 px, of the previous edge's center. The group with the most edges is the target, and at least 3 are required. Radius ratios, expected size and GPS projection stay out unless field tests show false detections.
+6. Center = center of the innermost ellipse in the group, converted to a ray. Confidence = edges found / 9.
 
 Code: `perception` builds the detector as a ROS-free library (`bullseye_detector`), so it runs on a laptop. The `detect_image` tool runs it on one photo, prints the result and timing, and saves the redness, mask and overlay images. The ROS component wraps the library.
 

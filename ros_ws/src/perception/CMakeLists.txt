@@ -7,7 +7,11 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
+find_package(cv_bridge REQUIRED)
+find_package(interfaces REQUIRED)
+find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs calib3d)
 
 add_library(bullseye_detector STATIC
@@ -31,6 +35,28 @@ target_link_libraries(detect_image PRIVATE
 
 install(TARGETS detect_image
   DESTINATION lib/${PROJECT_NAME}
+)
+
+# ROS component that runs the detector on camera frames
+add_library(target_detector_component SHARED
+  src/target_detector_node.cpp
+)
+target_link_libraries(target_detector_component PRIVATE
+  bullseye_detector
+  cv_bridge::cv_bridge
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${interfaces_TARGETS}
+  ${sensor_msgs_TARGETS}
+)
+rclcpp_components_register_node(target_detector_component
+  PLUGIN "perception::TargetDetectorNode"
+  EXECUTABLE target_detector_node
+)
+install(TARGETS target_detector_component
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
 )
 
 if(BUILD_TESTING)
