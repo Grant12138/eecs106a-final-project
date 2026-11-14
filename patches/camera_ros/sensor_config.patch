@@ -1,0 +1,78 @@
+camera_ros 0.7.0: request the sensor mode through libcamera's sensor configuration
+
+With libcamera 0.2 and later, set CameraConfiguration::sensorConfig from the
+sensor_mode parameter instead of adding an unused RAW stream. On Ubuntu's
+libcamera 0.2.0 with a Raspberry Pi 4, the RAW stream approach configures the
+mode but then fails with "Failed to queue buffer for ISP Input" and no frames
+arrive. Adds a read-only sensor_bit_depth parameter (default 10).
+
+Apply from the camera_ros source folder:  git apply sensor_config.patch
+
+diff --git a/src/CameraNode.cpp b/src/CameraNode.cpp
+index 29da64b..5378fec 100644
+--- a/src/CameraNode.cpp
++++ b/src/CameraNode.cpp
+@@ -283,6 +283,12 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
+   param_descr_sensor_mode.read_only = true;
+   const libcamera::Size sensor_size = get_sensor_format(declare_parameter<std::string>("sensor_mode", {}, param_descr_sensor_mode));
+ 
++  // Bit depth of the sensor mode, used with "sensor_mode"
++  rcl_interfaces::msg::ParameterDescriptor param_descr_sensor_bit_depth;
++  param_descr_sensor_bit_depth.description = "bit depth of the sensor mode (10 for most Raspberry Pi camera modules)";
++  param_descr_sensor_bit_depth.read_only = true;
++  const unsigned int sensor_bit_depth = declare_parameter<int64_t>("sensor_bit_depth", 10, param_descr_sensor_bit_depth);
++
+   // camera frame_id
+   frame_id = declare_parameter<std::string>("frame_id", "camera", param_descr_ro);
+ 
+@@ -395,10 +401,15 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
+ 
+   std::vector<libcamera::StreamRole> roles {role};
+ 
+-  // Add the RAW role if the sensor_size is defined
++#if !LIBCAMERA_VER_GE(0, 2, 0)
++  // Add the RAW role if the sensor_size is defined. From libcamera 0.2, the
++  // sensor mode is requested through the sensor configuration instead: an
++  // unused RAW stream stops frames on libcamera 0.2.0 with a Raspberry Pi 4
++  // ("Failed to queue buffer for ISP Input").
+   if (!sensor_size.isNull() && role != libcamera::StreamRole::Raw) {
+     roles.push_back(libcamera::StreamRole::Raw);
+   }
++#endif
+ 
+   // configure camera stream
+   std::unique_ptr<libcamera::CameraConfiguration> cfg =
+@@ -462,9 +473,18 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
+   }
+ 
+   if (!sensor_size.isNull() && role != libcamera::StreamRole::Raw) {
++#if LIBCAMERA_VER_GE(0, 2, 0)
++    libcamera::SensorConfiguration sensor_config;
++    sensor_config.bitDepth = sensor_bit_depth;
++    sensor_config.outputSize = sensor_size;
++    cfg->sensorConfig = sensor_config;
++    RCLCPP_INFO_STREAM(get_logger(), "Sensor mode configuration: " << sensor_size.toString() << ", "
++                                                                    << sensor_bit_depth << " bit");
++#else
+     libcamera::StreamConfiguration &modecfg = cfg->at(1);
+     modecfg.size = sensor_size;
+     RCLCPP_INFO_STREAM(get_logger(), "Sensor mode configuration: " << modecfg.toString());
++#endif
+   }
+ 
+   // store selected stream configuration
+@@ -511,8 +531,13 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
+   if (const std::optional<std::string_view> model = props.get(libcamera::properties::Model)) {
+     cname = static_cast<std::string>(model.value()) + '_' + cname;
+   }
+-  if (!sensor_size.isNull() && role != libcamera::StreamRole::Raw)
++  if (!sensor_size.isNull() && role != libcamera::StreamRole::Raw) {
++#if LIBCAMERA_VER_GE(0, 2, 0)
++    cname = cname + '_' + sensor_size.toString();
++#else
+     cname = cname + '_' + cfg->at(1).toString();
++#endif
++  }
+ 
+   // clean camera name of non-alphanumeric characters
+   cname.erase(
