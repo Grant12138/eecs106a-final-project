@@ -1,0 +1,26 @@
+# Parameters for flight.launch.py: the drone's measurements and the day's target.
+# Write numbers with a decimal point (0.0, not 0): the estimator expects floats.
+
+target_estimator:
+  ros__parameters:
+    # TODO measure: height of the IMU above the ground with the drone on the pad (m)
+    reference_height: 0.0
+    # TODO measure: camera lens position from the IMU, as forward, right, down (m)
+    camera_offset: [0.0, 0.0, 0.0]
+    # Camera rotation relative to the body, row by row. This default is the camera
+    # pointing down with the top of the image toward the nose.
+    camera_rotation: [0.0, -1.0, 0.0,
+                      1.0, 0.0, 0.0,
+                      0.0, 0.0, 1.0]
+
+mission:
+  ros__parameters:
+    # The target's coordinate for the day (degrees). Uncomment and fill in: the
+    # mission node refuses to start without them.
+    # target_lat: 0.0
+    # target_lon: 0.0
+    require_rtk_fix: true
+    cruise_height: 12.0
+    max_height: 15.0
+    takeoff_delay: 5.0
+    # How far the flight goes is the launch file's `end` argument, not set here.

@@ -11,8 +11,10 @@
 
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>camera_ros</exec_depend>
+  <exec_depend>estimation</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>mission</exec_depend>
   <exec_depend>perception</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
 

@@ -1,0 +1,297 @@
+from mission.geo import reproject
+from mission.state_machine import (
+    Command,
+    Mission,
+    MissionConfig,
+    NAV_STATE_OFFBOARD,
+    State,
+)
+import numpy as np
+import pytest
+from sim_vehicle import NAV_STATE_POSCTL, REF_LATLON, SimVehicle
+
+DT = 0.05
+COORDINATE = (18.5, 4.0)  # Given coordinate: on the target, 1.8 m from its center
+
+
+def make(coordinate=COORDINATE, **config):
+    """Return a mission that has seen the drone disarmed on the pad."""
+    lat, lon = reproject(*coordinate, *REF_LATLON)
+    mission = Mission(MissionConfig(**config), lat, lon)
+    sim = SimVehicle()
+    mission.step(sim.state())
+    return mission, sim
+
+
+def arm(sim):
+    """Play the pilot arming the drone."""
+    sim.armed = True
+
+
+def run(mission, sim, seconds, until=None):
+    for _ in range(int(seconds / DT)):
+        sim.apply(mission.step(sim.state()), DT)
+        if until is not None and until():
+            return
+
+
+def states_visited(mission):
+    return [m.split('-> ')[1].split(':')[0] for m in mission.messages if '-> ' in m]
+
+
+def outputs_for(mission, sim, seconds):
+    outputs = []
+    for _ in range(int(seconds / DT)):
+        output = mission.step(sim.state())
+        outputs.append(output)
+        sim.apply(output, DT)
+    return outputs
+
+
+def test_waits_for_the_pilot_to_arm():
+    mission, sim = make()
+    outputs = outputs_for(mission, sim, 5)
+    assert mission.state == State.PREFLIGHT
+    assert all(o.setpoint is None and not o.commands for o in outputs)
+    assert 'Ready: arm to start the mission' in mission.messages
+
+
+def test_full_mission_lands_on_target():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission) == [
+        'ARMED', 'TAKEOFF', 'TRANSIT', 'ACQUIRE', 'ALIGN', 'DESCEND', 'LAND', 'DONE']
+    assert not sim.armed
+    assert np.linalg.norm(sim.position[:2] - sim.target) < 0.3
+    assert sim.max_height < 12.5
+
+
+def test_no_output_after_done():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.DONE)
+    output = mission.step(sim.state())
+    assert output.setpoint is None and not output.commands
+
+
+def test_counts_down_before_taking_off():
+    mission, sim = make()
+    arm(sim)
+    armed_at = sim.time
+    outputs = outputs_for(mission, sim, 4.9)
+    assert mission.state == State.ARMED
+    # Setpoints stream during the countdown, but nothing asks PX4 to take off
+    assert all(o.setpoint is not None and not o.commands for o in outputs)
+    assert sim.height() == pytest.approx(0.0)
+    assert [m for m in mission.messages if m.startswith('Taking off in')] == [
+        f'Taking off in {s} s' for s in (5, 4, 3, 2, 1)]
+    run(mission, sim, 2)
+    first_offboard = next(t for t, c in sim.commands if c == Command.OFFBOARD)
+    assert first_offboard - armed_at == pytest.approx(5.0, abs=DT)
+    # The mission never arms or disarms; it only asks for offboard
+    assert {c for _, c in sim.commands} == {Command.OFFBOARD}
+
+
+def test_disarming_during_the_countdown_cancels():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 3)
+    sim.armed = False
+    run(mission, sim, 5)
+    assert mission.state == State.PREFLIGHT
+    assert not sim.commands
+    assert sim.height() == pytest.approx(0.0)
+
+
+def test_problem_during_the_countdown_cancels():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 2)
+    sim.gps_fix_type = 3  # RTK fix lost
+    run(mission, sim, 6)
+    assert mission.state == State.PREFLIGHT
+    assert any('No RTK' in m and 'arm again' in m for m in mission.messages)
+    assert not sim.commands
+
+
+def test_drone_armed_before_the_node_started_is_left_alone():
+    lat, lon = reproject(*COORDINATE, *REF_LATLON)
+    mission = Mission(MissionConfig(), lat, lon)
+    sim = SimVehicle()
+    arm(sim)  # Already armed when the mission first hears from PX4
+    run(mission, sim, 3)
+    assert mission.state == State.PREFLIGHT
+    sim.armed = False
+    run(mission, sim, 0.5)
+    arm(sim)
+    run(mission, sim, 0.5)
+    assert mission.state == State.ARMED
+
+
+def test_unknown_status_does_not_count_as_disarmed():
+    lat, lon = reproject(*COORDINATE, *REF_LATLON)
+    mission = Mission(MissionConfig(), lat, lon)
+    sim = SimVehicle()
+    sim.status_known = False  # No VehicleStatus yet; the drone is actually armed
+    arm(sim)
+    run(mission, sim, 1)
+    sim.status_known = True
+    run(mission, sim, 3)
+    assert mission.state == State.PREFLIGHT
+
+
+@pytest.mark.parametrize('fix_type, require, starts', [
+    (3, True, False),
+    (6, True, True),
+    (3, False, True),
+])
+def test_rtk_fix_needed_when_required(fix_type, require, starts):
+    mission, sim = make(require_rtk_fix=require)
+    sim.gps_fix_type = fix_type
+    run(mission, sim, 0.5)
+    arm(sim)
+    run(mission, sim, 2)
+    assert (mission.state == State.ARMED) == starts
+    if not starts:
+        assert any('Armed, but not starting: No RTK' in m for m in mission.messages)
+
+
+def test_target_far_away_is_refused():
+    mission, sim = make(coordinate=(500.0, 0.0))
+    assert any('500 m away' in m for m in mission.messages)
+    arm(sim)
+    run(mission, sim, 2)
+    assert mission.state == State.PREFLIGHT
+
+
+def test_disarm_before_takeoff_waits_for_arming_again():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 0.5)
+    sim.armed = False
+    run(mission, sim, 0.5)
+    assert mission.state == State.PREFLIGHT
+    arm(sim)
+    run(mission, sim, 60, until=lambda: mission.state == State.TRANSIT)
+    assert mission.state == State.TRANSIT
+
+
+def test_px4_refusing_offboard_waits_for_a_new_arm():
+    mission, sim = make()
+    sim.accept_offboard = False
+    arm(sim)
+    run(mission, sim, 12)  # 5 s countdown, then 5 s of offboard requests
+    assert mission.state == State.PREFLIGHT
+    assert any('Disarm and arm again' in m for m in mission.messages)
+    offboard_requests = [c for _, c in sim.commands if c == Command.OFFBOARD]
+    assert 5 <= len(offboard_requests) <= 6  # About once a second
+    # Still armed: nothing happens until the pilot disarms and arms again
+    sim.accept_offboard = True
+    run(mission, sim, 3)
+    assert mission.state == State.PREFLIGHT
+    sim.armed = False
+    run(mission, sim, 0.5)
+    arm(sim)
+    run(mission, sim, 60, until=lambda: mission.state == State.TRANSIT)
+    assert mission.state == State.TRANSIT
+
+
+def test_target_never_found_retries_then_returns():
+    mission, sim = make()
+    sim.camera_ok = False
+    arm(sim)
+    run(mission, sim, 200, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission) == [
+        'ARMED', 'TAKEOFF', 'TRANSIT', 'ACQUIRE', 'ABORT', 'ACQUIRE', 'ABORT', 'RTL', 'DONE']
+    assert np.linalg.norm(sim.position[:2] - sim.pad[:2]) < 0.3
+
+
+def test_target_lost_during_descent_then_found_again():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.DESCEND and sim.height() < 8)
+    sim.camera_ok = False
+    run(mission, sim, 3)
+    sim.camera_ok = True
+    run(mission, sim, 120, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission) == [
+        'ARMED', 'TAKEOFF', 'TRANSIT', 'ACQUIRE', 'ALIGN', 'DESCEND', 'ABORT',
+        'ACQUIRE', 'ALIGN', 'DESCEND', 'LAND', 'DONE']
+    assert np.linalg.norm(sim.position[:2] - sim.target) < 0.3
+
+
+def test_descent_pauses_to_realign():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.DESCEND and sim.height() < 9)
+    sim.estimate_offset = np.array([1.5, 0.0])  # Estimate jumps 1.5 m north
+    height_at_jump = sim.height()
+    run(mission, sim, 1.0)
+    assert any('re-align' in m for m in mission.messages)
+    assert sim.height() > height_at_jump - 1.0  # Stopped descending
+    run(mission, sim, 120, until=lambda: mission.state == State.DONE)
+    assert np.linalg.norm(sim.position[:2] - (sim.target + [1.5, 0.0])) < 0.3
+
+
+def test_pilot_takeover_stops_all_output():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 60, until=lambda: mission.state == State.TRANSIT)
+    sim.nav_state = NAV_STATE_POSCTL
+    mission.step(sim.state())
+    assert mission.state == State.OVERRIDDEN
+    for _ in range(20):
+        output = mission.step(sim.state())
+        assert output.setpoint is None and not output.commands
+    # Even back in offboard, the mission stays hands off
+    sim.nav_state = NAV_STATE_OFFBOARD
+    assert mission.step(sim.state()).setpoint is None
+
+
+def test_failsafe_stops_the_mission():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 60, until=lambda: mission.state == State.TRANSIT)
+    sim.failsafe = True
+    mission.step(sim.state())
+    assert mission.state == State.OVERRIDDEN
+
+
+def test_operator_abort_returns_home():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 60, until=lambda: mission.state == State.TRANSIT)
+    run(mission, sim, 2)
+    ok, _ = mission.request_abort()
+    assert ok
+    run(mission, sim, 120, until=lambda: mission.state == State.DONE)
+    assert 'RTL' in states_visited(mission)
+    assert np.linalg.norm(sim.position[:2] - sim.pad[:2]) < 0.3
+    assert not sim.armed
+
+
+def test_abort_before_takeoff_just_stops():
+    mission, sim = make()
+    arm(sim)
+    mission.step(sim.state())
+    mission.request_abort()
+    output = mission.step(sim.state())
+    assert mission.state == State.DONE
+    assert output.setpoint is None
+
+
+@pytest.mark.parametrize('end, hold_height, hold_near', [
+    ('transit', 12.0, COORDINATE),
+    ('align', 12.0, (20.0, 5.0)),
+    ('descend', 4.0, (20.0, 5.0)),
+])
+def test_test_flight_endings(end, hold_height, hold_near):
+    mission, sim = make(end=end, hold_time=5.0)
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.HOLD)
+    run(mission, sim, 4.0)  # Settle while holding
+    assert sim.height() == pytest.approx(hold_height, abs=0.4)
+    assert np.linalg.norm(sim.position[:2] - np.array(hold_near)) < 0.5
+    run(mission, sim, 60, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission)[-3:] == ['HOLD', 'LAND', 'DONE']
