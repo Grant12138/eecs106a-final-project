@@ -106,6 +106,31 @@ Other nodes, in order:
 | The bag's `/rosout` | Every node's log, timed with the flight data |
 | PX4 SD card | PX4's flight log: QGroundControl → Analyze Tools → Log Download, view in Flight Review |
 
+## Camera calibration
+
+Uses the Boston Dynamics ChArUco board (9 × 4 squares, `DICT_4X4_50`, OpenCV's legacy layout). Calibrate the camera exactly as it flies: full-view `sensor_mode` (patched `camera_ros`), 1280×720, and focus locked if the module has autofocus.
+
+1. **Measure the board:** one square's side and one marker's side, in meters.
+2. **Record on the Pi**, with `perception.launch.py` running, moving the board between saves. Cover every part of the image, especially the corners and edges, tilt the board up to about 45°, and vary the distance:
+
+   ```bash
+   python3 tools/calibration/record_frames.py ~/calibration_frames --interval 1.5 --count 60
+   ```
+
+   If frames save much slower than every 1.5 s, add `--compressed` (set the camera's `jpeg_quality` to 100 first).
+3. **Copy to the Mac and compare lens models**, in the pixi shell. It also saves `coverage.png`, showing where corners landed:
+
+   ```bash
+   python ../tools/calibration/calibrate_charuco.py <frames folder> --square <m> --marker <m>
+   ```
+
+   Pick the model with the lowest held-out RMS (aim for under 0.5 px); `fx` should be about 520–550 in the full view. Only `k2`, `plumb_bob` and `rational` work with the detector.
+4. **Write the result** and point `camera_info_url` in `perception.launch.py` at it instead of `camera_info_nominal.yaml`:
+
+   ```bash
+   python ../tools/calibration/calibrate_charuco.py <frames folder> --square <m> --marker <m> --write plumb_bob --output src/bringup/config/camera_info.yaml
+   ```
+
 ## On the Mac
 
 The Mac has no `camera_ros` and no `px4_msgs`, so the full stack doesn't run there. What does, in the pixi shell from `ros_ws`:

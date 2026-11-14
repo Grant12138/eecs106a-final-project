@@ -2,3 +2,4 @@
 .vscode/
 .cache/
 /test/
+__pycache__
