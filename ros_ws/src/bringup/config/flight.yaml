@@ -19,7 +19,7 @@ mission:
     # mission node refuses to start without them.
     # target_lat: 0.0
     # target_lon: 0.0
-    require_rtk_fix: true
+    require_rtk_fix: false
     cruise_height: 12.0
     max_height: 15.0
     takeoff_delay: 5.0
