@@ -16,7 +16,7 @@ How to start the nodes on the Pi, what a normal flight looks like in the logs, a
    |---|---|
    | `reference_height` | IMU height above the ground, drone on the pad (m) |
    | `camera_offset` | Camera lens from the IMU: forward, right, down (m) |
-   | `target_lat`, `target_lon` | Target coordinate (degrees). The mission refuses to run without them |
+   | `target_lat`, `target_lon` | Target coordinate (degrees). Here or on the launch command; the mission refuses to run without them |
 
 3. **PX4 parameters (QGroundControl → Parameters):**
 
@@ -37,10 +37,10 @@ Source ROS, `~/camera_ws/install/setup.bash` and the workspace in every terminal
 | Terminal | Command | Ready when |
 |---|---|---|
 | PX4 bridge | `MicroXRCEAgent serial --dev /dev/ttyAMA0 -b 921600` | `ros2 topic list` shows `/fmu/out/vehicle_status_v1` |
-| Flight stack | `ros2 launch bringup flight.launch.py end:=transit params_file:=<path to src/bringup/config/flight.yaml>` | Mission logs `Ready: arm to start the mission` |
+| Flight stack | `ros2 launch bringup flight.launch.py end:=transit target_lat:=<deg> target_lon:=<deg> params_file:=<path to src/bringup/config/flight.yaml>` | Mission logs `Ready: arm to start the mission` |
 | Recording | `ros2 bag record /rosout /mission/state /target_detection /target_estimate /fmu/out/vehicle_attitude /fmu/out/vehicle_local_position_v1 /fmu/out/vehicle_status_v1 /fmu/out/vehicle_land_detected` | |
 
-Passing `params_file` points at the source copy of `flight.yaml`, so edits apply without rebuilding. Then **the pilot arms**, and the drone takes off 5 s later.
+Passing `params_file` points at the source copy of `flight.yaml`, so edits apply without rebuilding. `target_lat` and `target_lon` override the file's coordinate; give both or neither. Then **the pilot arms**, and the drone takes off 5 s later.
 
 `end` sets how far the flight goes (default `transit`):
 
@@ -90,7 +90,7 @@ Other nodes, in order:
 | `Target coordinate is N m away` | mission | Check `target_lat` and `target_lon` |
 | `Armed, but not starting: <reason>` | mission | Fix the reason, disarm, arm again |
 | `PX4 did not switch to offboard` | mission | Read the reason in QGroundControl, disarm, arm again |
-| `ValueError: Set the target_lat and target_lon parameters` | mission (exits) | Fill in `flight.yaml` |
+| `ValueError: Set the target_lat and target_lon parameters` | mission (exits) | Pass `target_lat:=` and `target_lon:=`, or fill in `flight.yaml` |
 | `camera_info has no usable calibration` | detector | Check the calibration file in `perception.launch.py` |
 | `Image is WxH but the calibration is for ...` | detector | Calibration is for another resolution |
 | `Ground height unknown` | estimator | The node started after takeoff. Restart it with the drone on the ground |
