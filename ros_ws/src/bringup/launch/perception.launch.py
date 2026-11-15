@@ -31,6 +31,11 @@ def generate_launch_description():
                         'height': 720,
                         'format': 'RGB888',
                         'FrameDurationLimits': [33333, 33333],
+                        # Focus locked at infinity (the target is 2-15 m away), so it can't
+                        # refocus in flight and change the calibrated focal length. Ignored
+                        # if the module has no focus motor.
+                        'AfMode': 0,           # Manual
+                        'LensPosition': 0.0,   # Dioptres (1 / distance in m): infinity
                         'camera_info_url': 'file://' + calibration,
                         # Exposure and white balance stay automatic until they're tuned on
                         # site. Then add AeEnable, ExposureTime, AnalogueGain, AwbEnable and
