@@ -3,3 +3,4 @@
 .cache/
 /test/
 __pycache__
+bags/
