@@ -7,3 +7,4 @@ pixi.toml
 build/
 install/
 log/
+src/px4_msgs/

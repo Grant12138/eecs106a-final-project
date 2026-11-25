@@ -4,7 +4,7 @@
 target_estimator:
   ros__parameters:
     # TODO measure: height of the IMU above the ground with the drone on the pad (m)
-    reference_height: 0.0
+    reference_height: 0.265
     # TODO measure: camera lens position from the IMU, as forward, right, down (m)
     camera_offset: [-0.21491, 0.0, 0.11871]
     # Camera rotation relative to the body, row by row. This default is the camera

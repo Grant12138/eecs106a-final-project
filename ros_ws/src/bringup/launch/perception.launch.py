@@ -12,7 +12,7 @@ def generate_launch_description():
     """Generate launch description with the camera and detector components."""
     # Placeholder lens model until the camera is calibrated
     calibration = os.path.join(
-        get_package_share_directory('bringup'), 'config', 'camera_info_nominal.yaml')
+        get_package_share_directory('bringup'), 'config', 'camera_info.yaml')
 
     container = ComposableNodeContainer(
             name='perception_container',
