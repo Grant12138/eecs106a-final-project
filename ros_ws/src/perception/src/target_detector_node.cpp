@@ -32,6 +32,9 @@ public:
     config_.max_center_offset = declare_parameter("max_center_offset", config_.max_center_offset);
     config_.min_edges = declare_parameter("min_edges", config_.min_edges);
     config_.expected_edges = declare_parameter("expected_edges", config_.expected_edges);
+    config_.max_dot_ratio_error = declare_parameter("max_dot_ratio_error", config_.max_dot_ratio_error);
+    config_.max_dot_size_change = declare_parameter("max_dot_size_change", config_.max_dot_size_change);
+    max_dot_age_ = declare_parameter("max_dot_age", max_dot_age_);
 
     const auto newest_only = rclcpp::SensorDataQoS().keep_last(1);
     detection_pub_ = create_publisher<TargetDetection>("target_detection", 10);
@@ -86,8 +89,22 @@ private:
       output.num_edges = detection->num_edges;
       output.outer_radius_px = detection->outer_radius_px;
       output.confidence = detection->confidence;
+      if (detection->dot) {
+        output.dot_radius = detection->dot_radius_normalized;
+        last_dot_ = detection->dot;
+        last_dot_time_ = msg->header.stamp;
+      }
     }
     detection_pub_->publish(output);
+  }
+
+  // The last dot seen, unless it's too old to look for in an image taken at this time
+  std::optional<Dot> recent_dot(const rclcpp::Time & time) const
+  {
+    if (!last_dot_) return std::nullopt;
+    const double age = (time - last_dot_time_).seconds();
+    if (age < 0.0 || age > max_dot_age_) return std::nullopt;
+    return last_dot_;
   }
 
   std::optional<BullseyeDetection> run_detector(const Image::ConstSharedPtr & msg)
@@ -107,7 +124,7 @@ private:
     }
     try {
       const cv_bridge::CvImageConstPtr image = cv_bridge::toCvShare(msg, sensor_msgs::image_encodings::BGR8);
-      return detector_->detect(image->image);
+      return detector_->detect(image->image, nullptr, recent_dot(msg->header.stamp));
     } catch (const std::exception & error) {
       RCLCPP_ERROR_THROTTLE(
         get_logger(), *get_clock(), 5000, "Detection failed: %s", error.what()
@@ -120,6 +137,9 @@ private:
   std::optional<BullseyeDetector> detector_;
   uint32_t calibrated_width_ = 0;
   uint32_t calibrated_height_ = 0;
+  double max_dot_age_ = 0.3;   // s
+  std::optional<Dot> last_dot_;
+  rclcpp::Time last_dot_time_{0, 0, RCL_ROS_TIME};
 
   rclcpp::Publisher<TargetDetection>::SharedPtr detection_pub_;
   rclcpp::Subscription<CameraInfo>::SharedPtr camera_info_sub_;

@@ -16,6 +16,7 @@ How to start the nodes on the Pi, what a normal flight looks like in the logs, a
    |---|---|
    | `reference_height` | IMU height above the ground, drone on the pad (m) |
    | `camera_offset` | Camera lens from the IMU: forward, right, down (m) |
+   | `dot_radius` | Radius of the target's red center dot (m). 10% off makes the handover height about 10% off |
    | `target_lat`, `target_lon` | Target coordinate (degrees). Here or on the launch command; the mission refuses to run without them |
 
 3. **PX4 parameters (QGroundControl → Parameters):**
@@ -30,15 +31,38 @@ How to start the nodes on the Pi, what a normal flight looks like in the logs, a
    | `COM_DISARM_PRFLT` | At least `takeoff_delay` + 5 s (default 10 s) |
    | `EKF2_IMU_POS_*`, `EKF2_GPS_POS_*` | IMU 0; GPS antenna measured from the IMU |
 
+## WiFi hotspot
+
+The Pi hosts its own 5 GHz network (the RC link is on 2.4 GHz). Join it from the laptop, then `ssh uavs@10.42.0.1`.
+
+**Create it once**, connected to the Pi over Ethernet: this takes over the Pi's WiFi, so an SSH session over WiFi drops. It also starts the hotspot.
+
+```bash
+sudo nmcli device wifi hotspot ifname wlan0 con-name pi-ap ssid "<network name>" password "<password>" band a
+```
+
+| Task | Command on the Pi |
+|---|---|
+| Check | `nmcli -f NAME,DEVICE,ACTIVE,AUTOCONNECT connection show` |
+| Start | `sudo nmcli connection up pi-ap` |
+| Start at every boot | `sudo nmcli connection modify pi-ap connection.autoconnect yes connection.autoconnect-priority 10` |
+| Stop (until the next boot, if it starts at boot) | `sudo nmcli connection down pi-ap` |
+| Stop starting at boot | `sudo nmcli connection modify pi-ap connection.autoconnect no` |
+
+- **Reading the check:** no `pi-ap` row means the hotspot hasn't been created. `ACTIVE` is `yes` while it's on, and `AUTOCONNECT` is `yes` if it starts at boot.
+- **To turn it off for good,** run "Stop starting at boot", then "Stop".
+- **While it's on, the Pi can't join another WiFi network.** Stopping it also drops any SSH session that uses it.
+- **If it won't start on 5 GHz,** the Pi's WiFi country may not be set. Add `cfg80211.ieee80211_regdom=US` to the end of the single line in `/boot/firmware/cmdline.txt` and reboot.
+
 ## Starting
 
-Source ROS, `~/camera_ws/install/setup.bash` and the workspace in every terminal.
+Source ROS, `~/camera_ws/install/setup.bash` and the workspace in every terminal. Run them in tmux, so a dropped connection doesn't stop them.
 
 | Terminal | Command | Ready when |
 |---|---|---|
 | PX4 bridge | `MicroXRCEAgent serial --dev /dev/ttyAMA0 -b 921600` | `ros2 topic list` shows `/fmu/out/vehicle_status_v1` |
 | Flight stack | `ros2 launch bringup flight.launch.py end:=transit target_lat:=<deg> target_lon:=<deg> params_file:=<path to src/bringup/config/flight.yaml>` | Mission logs `Ready: arm to start the mission` |
-| Recording | `ros2 bag record /rosout /mission/state /target_detection /target_estimate /fmu/out/vehicle_attitude /fmu/out/vehicle_local_position_v1 /fmu/out/vehicle_status_v1 /fmu/out/vehicle_land_detected` | |
+| Recording | See [Recording](#recording) | Recorder logs `All requested topics are subscribed` |
 
 Passing `params_file` points at the source copy of `flight.yaml`, so edits apply without rebuilding. `target_lat` and `target_lon` override the file's coordinate; give both or neither. Then **the pilot arms**, and the drone takes off 5 s later.
 
@@ -50,6 +74,23 @@ Passing `params_file` points at the source copy of `flight.yaml`, so edits apply
 | `align` | Hold over the target at 12 m for 10 s, land | 6. Vision, no descent |
 | `descend` | Descend over the target to 4 m, hold 10 s, land | 7. Partial descent |
 | `land` | Land on the target | 8. Full landing |
+
+### Recording
+
+```bash
+ros2 bag record -o ~/bags/flight_$(date +%Y%m%d_%H%M%S) \
+  /rosout /mission/state \
+  /camera/image_raw/compressed /camera/camera_info \
+  /target_detection /target_estimate \
+  /fmu/in/trajectory_setpoint \
+  /fmu/out/vehicle_attitude /fmu/out/vehicle_local_position_v1 \
+  /fmu/out/vehicle_status_v1 /fmu/out/vehicle_land_detected \
+  /fmu/out/vehicle_gps_position
+```
+
+- **Before arming,** wait for `All requested topics are subscribed`. If it never appears, some topics aren't being recorded: check that this terminal sourced the workspace and that the bridge and flight stack are running.
+- **After landing,** stop with a single Ctrl-C and wait for the prompt before cutting power, or the bag may be left incomplete.
+- **Space:** about 0.5–0.9 GB per minute, nearly all camera images. Check with `df -h ~`, and leave out `/camera/image_raw/compressed` if it's short.
 
 ## A normal flight
 
@@ -63,8 +104,8 @@ Each state change is logged as `OLD -> NEW: reason` and published on `/mission/s
 | TRANSIT | Flies to the target coordinate at 3 m/s | |
 | ACQUIRE | Hovers until the target estimate is valid (up to 20 s) | Estimator: `Estimate valid: (N, E) +- σ m` |
 | ALIGN | Moves over the estimate at 1 m/s until within 0.3 m | |
-| DESCEND | Descends at 1 m/s, 0.5 m/s below 4 m, following the estimate | If over 1 m off: `holding height to re-align` |
-| LAND | Below 2 m, PX4 lands in place and disarms | `Sent land command to PX4`, `LAND -> DONE: landed and disarmed` |
+| DESCEND | Descends at 1 m/s, 0.5 m/s below 4 m, following the estimate. Below about 3.5 m the height comes from the center dot | Estimator: `Measuring height from the center dot: ...`. If over 1 m off: `holding height to re-align` |
+| LAND | Below 0.8 m (2 m if the dot never gave the height), PX4 lands in place and disarms | `Sent land command to PX4`, `LAND -> DONE: landed and disarmed` |
 
 Other nodes, in order:
 
@@ -78,7 +119,8 @@ Other nodes, in order:
 | Pilot, during the countdown | Disarm | Back to PREFLIGHT; arming again restarts the countdown |
 | Pilot, in flight | Switch flight mode | OVERRIDDEN: the mission sends nothing more. Restart the launch to fly again |
 | Operator | `ros2 service call /mission/abort std_srvs/srv/Trigger` | Before takeoff: mission stops. In flight: PX4 returns to launch |
-| Mission | Target not found in 20 s, or lost for 2 s | ABORT: climbs to 12 m, retries once, then returns to launch |
+| Mission | Target not found in 20 s, or lost for 2 s above 2 m | ABORT: climbs to 12 m, retries once, then returns to launch |
+| Mission | Target lost for 0.5 s below 2 m (`end:=land`) | LAND: PX4 lands in place |
 | PX4 | Failsafe, or offboard setpoints stop for 1 s | PX4's own failsafe action; the mission stops |
 
 ## Messages that need action
@@ -96,6 +138,7 @@ Other nodes, in order:
 | `Ground height unknown` | estimator | The node started after takeoff. Restart it with the drone on the ground |
 | `No PX4 attitude or position at the frame's capture time` | estimator | PX4 topics missing or late: check the bridge |
 | `Sightings kept disagreeing with the estimate` | estimator | Possible false detections: check the bag |
+| `Center dot puts the ground N m below the pad: ignoring it` | estimator | Check `dot_radius`. If it's right, the target is over 2 m above or below the pad, or PX4's height drifted: raise `max_ground_difference` |
 
 ## Logs
 

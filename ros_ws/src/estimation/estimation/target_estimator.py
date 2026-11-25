@@ -8,10 +8,11 @@ from estimation.clock_offset import ClockOffset
 from estimation.geometry import (
     CAMERA_TOP_TOWARD_NOSE,
     ground_sigma,
+    locate_dot,
     locate_on_ground,
     rotation_from_quaternion,
 )
-from estimation.ground import GroundTracker
+from estimation.ground import DotGround, GroundTracker
 from estimation.pose_history import PoseHistory
 from estimation.target_filter import TargetFilter
 from interfaces.msg import TargetDetection, TargetEstimate
@@ -33,8 +34,9 @@ class TargetEstimator(Node):
 
     For every TargetDetection, the drone's attitude and position at the
     frame's capture time are interpolated from PX4's messages, the ray is
-    intersected with the ground (D_ground, recorded while landed), and the
-    result goes into a TargetFilter. A TargetEstimate is published for every
+    intersected with the ground (D_ground, recorded while landed, then measured
+    from the target's center dot once it's close), and the result goes into a
+    TargetFilter. A TargetEstimate is published for every
     TargetDetection, detected or not, so the mission sees a steady stream.
     """
 
@@ -53,6 +55,13 @@ class TargetEstimator(Node):
             self.declare_parameter('camera_offset', [0.0, 0.0, 0.0]).value, dtype=float)
         reference_height = self.declare_parameter('reference_height', 0.0).value
 
+        # Real radius of the target's center dot (m); 0 to not measure height from it
+        self._dot_radius = self.declare_parameter('dot_radius', 0.145).value
+        # Farther than this the dot is too few pixels wide to measure well (m)
+        self._max_dot_depth = self.declare_parameter('max_dot_depth', 4.0).value
+        # Ignore dot sightings this far from the pad's ground height (m)
+        self._max_ground_difference = self.declare_parameter('max_ground_difference', 2.0).value
+
         # Error model and gating
         self._angle_sigma = math.radians(self.declare_parameter('angle_sigma_deg', 1.0).value)
         self._min_sigma = self.declare_parameter('min_sigma', 0.05).value
@@ -70,6 +79,7 @@ class TargetEstimator(Node):
         self._clock_offset = ClockOffset()
         self._history = PoseHistory()
         self._ground = GroundTracker(reference_height)
+        self._dot_ground = DotGround()
         self._xy_reset_counter: Optional[int] = None
         self._z_reset_counter: Optional[int] = None
         self._quat_reset_counter: Optional[int] = None
@@ -125,6 +135,7 @@ class TargetEstimator(Node):
             delta_down = float(msg.delta_z)
             self._history.shift_positions([0.0, 0.0, delta_down])
             self._ground.shift(delta_down)
+            self._dot_ground.shift(delta_down)
             self.get_logger().info(f'PX4 height reset by {delta_down:.2f} m; ground moved')
         self._xy_reset_counter = msg.xy_reset_counter
         self._z_reset_counter = msg.z_reset_counter
@@ -139,6 +150,7 @@ class TargetEstimator(Node):
         if msg.landed != self._ground.landed:
             if msg.landed:
                 self.get_logger().info('Landed: recording the ground height')
+                self._dot_ground.reset()
             else:
                 self.get_logger().info(
                     f'Took off: ground fixed at Down = {self._ground.ground_down}')
@@ -173,8 +185,13 @@ class TargetEstimator(Node):
         if rate is not None and rate > self._max_angular_rate:
             return
 
+        R_nb = rotation_from_quaternion(q)
+        self._measure_ground(msg, R_nb, position, ground_down)
+        if self._dot_ground.ground_down is not None:
+            ground_down = self._dot_ground.ground_down
+
         point = locate_on_ground(
-            msg.ray_x, msg.ray_y, rotation_from_quaternion(q), position,
+            msg.ray_x, msg.ray_y, R_nb, position,
             self._R_bc, self._t_bc, ground_down, self._max_off_vertical)
         if point is None:
             return
@@ -194,6 +211,30 @@ class TargetEstimator(Node):
                 f'+- {self._filter.std_dev:.2f} m')
         self._was_valid = self._filter.valid
 
+    def _measure_ground(
+        self, msg: TargetDetection, R_nb: np.ndarray, position: np.ndarray, pad_ground_down: float
+    ) -> None:
+        """Measure the ground height at the target from how big the center dot looks."""
+        if msg.dot_radius <= 0.0 or self._dot_radius <= 0.0:
+            return
+        depth = self._dot_radius / msg.dot_radius
+        if depth > self._max_dot_depth:
+            return
+        down = float(locate_dot(
+            msg.ray_x, msg.ray_y, depth, R_nb, position, self._R_bc, self._t_bc)[2])
+        difference = down - pad_ground_down
+        if abs(difference) > self._max_ground_difference:
+            self.get_logger().warn(
+                f'Center dot puts the ground {difference:+.1f} m below the pad: ignoring it',
+                throttle_duration_sec=5.0)
+            return
+        first = self._dot_ground.ground_down is None
+        self._dot_ground.add(down)
+        if first and self._dot_ground.ground_down is not None:
+            self.get_logger().info(
+                f'Measuring height from the center dot: ground is {difference:+.2f} m below '
+                "the pad by PX4's height")
+
     def _publish(self, stamp) -> None:
         estimate = TargetEstimate()
         estimate.header.stamp = stamp
@@ -201,8 +242,12 @@ class TargetEstimator(Node):
         estimate.valid = self._filter.valid
         estimate.north = self._filter.north
         estimate.east = self._filter.east
-        ground_down = self._ground.ground_down
+        dot_ground_down = self._dot_ground.ground_down
+        ground_down = self._ground.ground_down if dot_ground_down is None else dot_ground_down
         estimate.down = ground_down if ground_down is not None else math.nan
+        estimate.landed_down = math.nan
+        if dot_ground_down is not None:
+            estimate.landed_down = dot_ground_down - self._ground.reference_height
         estimate.std_dev = self._filter.std_dev if self._filter.has_estimate else math.nan
         estimate.num_detections = self._filter.num_detections
         estimate.last_detection = self._last_detection

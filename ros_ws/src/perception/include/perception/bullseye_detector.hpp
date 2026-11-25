@@ -16,13 +16,22 @@ struct BullseyeDetectorConfig
   int morph_kernel_size = 3;
   int min_contour_points = 20;
   double max_axis_ratio = 2.5;
-  double max_fit_error = 0.03;
+  double max_fit_error = 0.05;
   double max_center_offset = 0.15;
   int min_edges = 3;
   int expected_edges = 9;
+  double max_dot_ratio_error = 0.15;
+  double max_dot_size_change = 0.25;
 
   cv::Matx33d camera_matrix = cv::Matx33d::eye();
   std::vector<double> dist_coeffs;
+};
+
+// The red center dot in one frame, in undistorted pixels
+struct Dot
+{
+  cv::Point2d center;
+  double radius_px = 0.0;
 };
 
 struct BullseyeDetection
@@ -32,6 +41,8 @@ struct BullseyeDetection
   int num_edges = 0;
   double outer_radius_px = 0.0;
   double confidence = 0.0;
+  std::optional<Dot> dot;   // Empty if the dot couldn't be told apart from the rings
+  double dot_radius_normalized = 0.0;   // Divided by the focal length; 0 without a dot
 };
 
 struct DebugInfo
@@ -48,7 +59,13 @@ class BullseyeDetector
 {
 public:
   explicit BullseyeDetector(const BullseyeDetectorConfig & config);
-  std::optional<BullseyeDetection> detect(const cv::Mat & bgr, DebugInfo * debug = nullptr) const;
+
+  // Near the ground too few rings fit in the image. Passing the dot from a recent frame
+  // lets the detector follow the dot alone.
+  std::optional<BullseyeDetection> detect(
+    const cv::Mat & bgr,
+    DebugInfo * debug = nullptr,
+    const std::optional<Dot> & last_dot = std::nullopt) const;
 
 private:
   BullseyeDetectorConfig config_;

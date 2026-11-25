@@ -117,7 +117,8 @@ class MissionNode(Node):
     def _on_target(self, msg: TargetEstimate) -> None:
         self._target = TargetInfo(
             valid=msg.valid, north=msg.north, east=msg.east,
-            last_detection=stamp_to_seconds(msg.last_detection), received=self._now())
+            last_detection=stamp_to_seconds(msg.last_detection), received=self._now(),
+            landed_down=msg.landed_down if math.isfinite(msg.landed_down) else None)
 
     def _vehicle_state(self, now: float) -> VehicleState:
         lpos = self._local_position

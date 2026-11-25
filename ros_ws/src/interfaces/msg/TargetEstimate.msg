@@ -8,8 +8,13 @@ bool valid
 # Target position in meters.
 float64 north
 float64 east
-# Down coordinate of the ground plane the target was placed on (D_ground).
+# Down coordinate of the ground plane the target was placed on (D_ground). Measured from
+# the center dot once it has been seen up close, from the takeoff pad before that.
 float64 down
+
+# Down coordinate of PX4's reference point once landed on the target, measured from the
+# center dot. NaN until the dot has been seen up close.
+float64 landed_down
 
 # 1-sigma uncertainty of north and east, in meters.
 float64 std_dev

@@ -63,9 +63,10 @@ Process at 1280×720, downscaled from the 2304×1296 binned mode, which keeps th
 1. Lock exposure and white balance, tuned on site with the replica: let auto-exposure and auto white balance settle, read the values from `/diagnostics`, then fix them (see Camera setup).
 2. Find the white square, then search for red only inside it.
 3. Red mask (implemented): redness = `(R − max(G, B)) / R`, ignoring pixels with R < 40; per-frame Otsu threshold, never below 0.25; morphological open then close with a 3 px kernel.
-4. Find every contour (`RETR_LIST`), dropping small ones and ones that touch the frame edge; undistort the contour points; `cv::fitEllipse` on each. Reject a fit if its axis ratio is above 2.5 or its RMS error is above 3% of the radius, never below 1 px (adapted from He et al., *Drones* 7(3):209, 2023, which counts exact pixel overlap instead).
-5. Group ellipses that share a center: starting from each ellipse, walk outward, adding an ellipse if its center is within 15% of its radius, never below 2 px, of the previous edge's center. The group with the most edges is the target, and at least 3 are required. Radius ratios, expected size and GPS projection stay out unless field tests show false detections.
-6. Center = center of the innermost ellipse in the group, converted to a ray. Confidence = edges found / 9.
+4. Find every contour (`RETR_LIST`), dropping small ones and ones that touch the frame edge; undistort the contour points; `cv::fitEllipse` on each. Reject a fit if its axis ratio is above 2.5 or its RMS error is above 5% of the radius, never below 1 px (adapted from He et al., *Drones* 7(3):209, 2023, which counts exact pixel overlap instead).
+5. Group ellipses that share a center: starting from each ellipse, walk outward, adding an ellipse if its center is within 15% of its radius, never below 2 px, of the previous edge's center. The group with the most edges is the target, and at least 3 are required. Expected size and GPS projection stay out unless field tests show false detections.
+6. Find the center dot: the innermost ellipse is the dot if the next two are 3 and 5 times as big, within 15%. Near the ground, where too few rings fit in the image, follow the dot alone: the ellipse within 25% of the last dot's size and one radius of its position, if that dot is at most 0.3 s old.
+7. Center = center of the innermost ellipse in the group (or of the followed dot), converted to a ray. Confidence = edges found / 9.
 
 Code: `perception` builds the detector as a ROS-free library (`bullseye_detector`), so it runs on a laptop. The `detect_image` tool runs it on one photo, prints the result and timing, and saves the redness, mask and overlay images. The ROS component wraps the library.
 
@@ -75,7 +76,8 @@ v1 (week 2) is steps 1–3 plus the centroid of the red pixels. v2 (week 3) adds
 |---|---|---|
 | 12 → 4 m | Whole target | Ellipse group, cross-checked with red centroid |
 | 4 → 2 m | Outer rings cut off by the frame | Inner rings that are still whole |
-| < 2 m | Hand off to PX4 Land mode | Last estimate |
+| 2 → 0.8 m | Center dot, and inner rings until about 1.5 m | Center dot |
+| < 0.8 m | Hand off to PX4 Land mode | Last estimate |
 
 ## Camera setup (Pi)
 
@@ -108,7 +110,7 @@ target = c_n + s · r_n                    → (N, E)
 ```
 
 - `R_bc`, `t_bc`: camera-to-body rotation and offset. If the image top points to the nose: x_cam = y_body, y_cam = −x_body, z_cam = z_body. Verify with the tilt test.
-- `D_ground`: local Down recorded on the ground before takeoff, plus the height of the vehicle origin above the ground.
+- `D_ground`: local Down recorded on the ground before takeoff, plus the height of the vehicle origin above the ground. PX4's height drifts in flight (off by −0.85 to +0.18 m at touchdown in the Nov 20–21 bags), so once the center dot is within 4 m its size gives `D_ground` instead: depth = real radius / (radius in pixels / focal length).
 - Filter: weighted mean with variance ∝ altitude²; reject measurements > 3σ from the current estimate; valid after N consistent detections.
 - PX4 FRD body / NED frames throughout; no ROS FLU/ENU conversions.
 
@@ -129,9 +131,9 @@ Error budget at 15 m (every term shrinks as the drone descends):
 | TRANSIT | Fly to the target coordinate at 12 m | Within 1 m of the coordinate |
 | ACQUIRE | Hover until the estimate is valid | Valid → ALIGN; 20 s timeout → ABORT |
 | ALIGN | Move over the estimate | Horizontal error < 0.3 m |
-| DESCEND | Descend at 1 m/s to 4 m, then 0.5 m/s, tracking the estimate | < 2 m → LAND; error > 1 m → pause and re-align |
+| DESCEND | Descend at 1 m/s to 4 m, then 0.5 m/s, tracking the estimate | < 0.8 m by the center dot (2 m by PX4's height without it) → LAND; target lost > 0.5 s below 2 m → LAND; error > 1 m → pause and re-align |
 | LAND | `VEHICLE_CMD_NAV_LAND`: PX4 lands in place and disarms | Disarmed |
-| ABORT | Target lost > 2 s or fault: hold, climb to 12 m, retry once; then RTL | |
+| ABORT | Target lost > 2 s (above 2 m in DESCEND) or fault: hold, climb to 12 m, retry once; then RTL | |
 
 Safety: the safety pilot can switch to Position mode at any time. Setpoints and heartbeat at ≥ 20 Hz. PX4 params: offboard-loss failsafe (`COM_OF_LOSS_T`, `COM_OBL_RC_ACT`), geofence (`GF_MAX_VER_DIST` = 15 m, horizontal limit), velocity limits.
 

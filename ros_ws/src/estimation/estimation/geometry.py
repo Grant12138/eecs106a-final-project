@@ -89,6 +89,26 @@ def locate_on_ground(
     )
 
 
+def locate_dot(
+    ray_x: float,
+    ray_y: float,
+    depth: float,
+    R_nb: np.ndarray,
+    p_n: np.ndarray,
+    R_bc: np.ndarray,
+    t_bc: np.ndarray,
+) -> np.ndarray:
+    """
+    Return the point (NED) at a known depth along a camera ray.
+
+    Unlike locate_on_ground, this doesn't need to know where the ground is.
+    The depth is measured along the camera's z axis (m); for the center dot
+    it's the dot's real radius divided by TargetDetection.dot_radius.
+    """
+    c_n = np.asarray(p_n, dtype=float) + R_nb @ np.asarray(t_bc, dtype=float)
+    return c_n + depth * (R_nb @ (R_bc @ np.array([ray_x, ray_y, 1.0])))
+
+
 def ground_sigma(
     point: GroundPoint, angle_sigma: float, min_sigma: float
 ) -> float:

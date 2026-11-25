@@ -1,4 +1,4 @@
-"""Record where the ground is while the drone sits on it."""
+"""Where the ground is: recorded on the pad, then measured from the target's center dot."""
 
 from collections import deque
 import statistics
@@ -56,3 +56,36 @@ class GroundTracker:
         if self._ground_down is not None:
             self._ground_down += delta_down
         self._samples = deque((t, d + delta_down) for t, d in self._samples)
+
+
+class DotGround:
+    """
+    Track the ground's Down coordinate at the target, measured from the center dot.
+
+    PX4's height drifts during a flight, and the ground at the target can be
+    higher or lower than at the pad. Near the target the dot's apparent size
+    gives the real height, so this is used instead of GroundTracker's. The
+    result is the median of the last few sightings.
+    """
+
+    def __init__(self, window: int = 15, min_sightings: int = 5):
+        self._min_sightings = min_sightings
+        self._samples = deque(maxlen=window)
+
+    @property
+    def ground_down(self) -> Optional[float]:
+        """Return D_ground at the target (m), or None until the dot has been seen enough."""
+        if len(self._samples) < self._min_sightings:
+            return None
+        return statistics.median(self._samples)
+
+    def add(self, down: float) -> None:
+        """Add the dot's Down coordinate from one sighting (m)."""
+        self._samples.append(down)
+
+    def shift(self, delta_down: float) -> None:
+        """Follow a jump in PX4's height estimate (VehicleLocalPosition.delta_z)."""
+        self._samples = deque((d + delta_down for d in self._samples), self._samples.maxlen)
+
+    def reset(self) -> None:
+        self._samples.clear()

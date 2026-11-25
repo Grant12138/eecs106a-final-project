@@ -221,6 +221,56 @@ def test_target_lost_during_descent_then_found_again():
     assert np.linalg.norm(sim.position[:2] - sim.target) < 0.3
 
 
+def test_steers_until_low_when_the_dot_gives_the_height():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.LAND)
+    assert sim.height() == pytest.approx(0.8, abs=0.1)
+
+
+def test_hands_over_higher_without_the_dot():
+    mission, sim = make()
+    sim.dot_ok = False
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.LAND)
+    assert sim.height() == pytest.approx(2.0, abs=0.1)
+
+
+@pytest.mark.parametrize('error', [-0.85, 0.85, 1.5])
+def test_wrong_px4_height_does_not_change_the_handover(error):
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.TRANSIT)
+    sim.px4_down_error = error
+    run(mission, sim, 120, until=lambda: mission.state == State.LAND)
+    assert sim.height() == pytest.approx(0.8, abs=0.1)
+    run(mission, sim, 60, until=lambda: mission.state == State.DONE)
+    assert 'ABORT' not in states_visited(mission)
+    assert np.linalg.norm(sim.position[:2] - sim.target) < 0.3
+
+
+def test_target_lost_near_the_ground_lands():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.DESCEND and sim.height() < 1.5)
+    sim.camera_ok = False
+    lost_at = sim.time
+    run(mission, sim, 5, until=lambda: mission.state == State.LAND)
+    assert sim.time - lost_at < 0.7
+    run(mission, sim, 60, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission)[-3:] == ['DESCEND', 'LAND', 'DONE']
+
+
+def test_partial_descent_still_aborts_when_the_target_is_lost():
+    mission, sim = make(end='descend', slow_below_height=0.5, descent_speed=0.3)
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.DESCEND and sim.height() < 1.8)
+    sim.camera_ok = False
+    run(mission, sim, 3)
+    assert 'ABORT' in states_visited(mission)
+    assert 'LAND' not in states_visited(mission)
+
+
 def test_descent_pauses_to_realign():
     mission, sim = make()
     arm(sim)

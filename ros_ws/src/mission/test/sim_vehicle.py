@@ -22,7 +22,11 @@ class SimVehicle:
 
     The pilot is played by the test: it arms by setting armed = True. Also
     fakes the target estimator: the target counts as seen whenever it's within
-    0.8 x height of the drone horizontally (inside the camera's view).
+    0.8 x height of the drone horizontally (inside the camera's view). The
+    center dot gives the height below 4 m.
+
+    position is where the drone really is. PX4 reports it px4_down_error lower
+    (higher if negative), and follows setpoints in its own, wrong height.
     """
 
     def __init__(self, target=(20.0, 5.0), pad_down=0.05, seed=0):
@@ -38,11 +42,14 @@ class SimVehicle:
         self.accept_offboard = True
         self.status_known = True
         self.estimate_offset = np.zeros(2)
+        self.dot_ok = True
+        self.px4_down_error = 0.0
         self.setpoint = None
         self.commands = []
         self.max_height = 0.0
         self._sightings = 0
         self._last_detection = 0.0
+        self._landed_down = None
         self._rng = np.random.default_rng(seed)
 
     def height(self):
@@ -53,14 +60,18 @@ class SimVehicle:
         if self.camera_ok and self.height() > 0.5 and horizontal < 0.8 * self.height():
             self._sightings += 1
             self._last_detection = self.time
+            if self.dot_ok and self.height() < 4.0:
+                self._landed_down = self.pad[2] + self.px4_down_error
         target = None
         if self._sightings:
             estimate = self.target + self.estimate_offset + self._rng.normal(0.0, 0.02, 2)
             target = TargetInfo(
                 valid=self._sightings >= 5, north=estimate[0], east=estimate[1],
-                last_detection=self._last_detection, received=self.time)
+                last_detection=self._last_detection, received=self.time,
+                landed_down=self._landed_down)
         return VehicleState(
-            time=self.time, position=self.position.copy(), heading=math.radians(90),
+            time=self.time, position=self.position + [0.0, 0.0, self.px4_down_error],
+            heading=math.radians(90),
             armed=self.armed if self.status_known else None,
             nav_state=self.nav_state, failsafe=self.failsafe,
             ref_latlon=REF_LATLON, gps_fix_type=self.gps_fix_type, target=target)
@@ -76,7 +87,7 @@ class SimVehicle:
             elif command == Command.RTL and self.armed:
                 self.nav_state = NAV_STATE_AUTO_RTL
         if output.setpoint is not None:
-            self.setpoint = output.setpoint.position.copy()
+            self.setpoint = output.setpoint.position - [0.0, 0.0, self.px4_down_error]
 
         if self.armed:
             if self.nav_state == NAV_STATE_OFFBOARD and self.setpoint is not None:

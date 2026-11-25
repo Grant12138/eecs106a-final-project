@@ -206,6 +206,52 @@ std::vector<cv::RotatedRect> find_target_ellipses(
   return best;
 }
 
+Dot to_dot(const cv::RotatedRect & ellipse)
+{
+  return Dot{ellipse.center, ellipse_radius(ellipse)};
+}
+
+// The edges are 1, 3, 5, ... dot radii from the center, so the innermost edge is the dot
+// only if the next two are about 3 and 5 times as big
+std::optional<Dot> find_dot_in_rings(
+  const std::vector<cv::RotatedRect> & target_ellipses,
+  const BullseyeDetectorConfig & config
+)
+{
+  if (target_ellipses.size() < 3) {return std::nullopt;}
+
+  const double dot_radius = ellipse_radius(target_ellipses[0]);
+  const double second_error = ellipse_radius(target_ellipses[1]) / (3.0 * dot_radius) - 1.0;
+  const double third_error = ellipse_radius(target_ellipses[2]) / (5.0 * dot_radius) - 1.0;
+  if (std::abs(second_error) > config.max_dot_ratio_error ||
+    std::abs(third_error) > config.max_dot_ratio_error)
+  {
+    return std::nullopt;
+  }
+  return to_dot(target_ellipses[0]);
+}
+
+// The ellipse closest in size to the last dot, among those that barely moved
+std::optional<cv::RotatedRect> follow_dot(
+  const std::vector<cv::RotatedRect> & ellipses,
+  const Dot & last_dot,
+  const BullseyeDetectorConfig & config
+)
+{
+  std::optional<cv::RotatedRect> best;
+  double best_change = config.max_dot_size_change;
+  for (const cv::RotatedRect & ellipse : ellipses) {
+    const Dot dot = to_dot(ellipse);
+    const double moved_px = cv::norm(dot.center - last_dot.center);
+    const double size_change = std::abs(dot.radius_px / last_dot.radius_px - 1.0);
+    if (moved_px <= last_dot.radius_px && size_change <= best_change) {
+      best = ellipse;
+      best_change = size_change;
+    }
+  }
+  return best;
+}
+
 cv::Point2d ray_to_raw_pixel(
   const cv::Point2d & ray,
   const cv::Matx33d & camera_matrix,
@@ -253,7 +299,8 @@ BullseyeDetector::BullseyeDetector(const BullseyeDetectorConfig & config)
 
 std::optional<BullseyeDetection> BullseyeDetector::detect(
   const cv::Mat & bgr,
-  DebugInfo * debug) const
+  DebugInfo * debug,
+  const std::optional<Dot> & last_dot) const
 {
   if (bgr.empty() || bgr.type() != CV_8UC3) {
     throw std::invalid_argument("BullseyeDetector::detect expects a non-empty CV_8UC3 image");
@@ -277,9 +324,27 @@ std::optional<BullseyeDetection> BullseyeDetector::detect(
   }
 
   const int num_edges = static_cast<int>(target_ellipses.size());
-  if (num_edges == 0 || num_edges < config_.min_edges) {return std::nullopt;}
+  const bool found_rings = num_edges > 0 && num_edges >= config_.min_edges;
 
-  return make_detection(target_ellipses, config_);
+  std::optional<Dot> dot;
+  if (found_rings) {dot = find_dot_in_rings(target_ellipses, config_);}
+
+  // Keep following the dot even while the rings are visible, so it isn't lost on the way down
+  std::optional<cv::RotatedRect> followed;
+  if (!dot && last_dot) {
+    followed = follow_dot(ellipses, *last_dot, config_);
+    if (followed) {dot = to_dot(*followed);}
+  }
+
+  if (!found_rings && !followed) {return std::nullopt;}
+  BullseyeDetection detection = make_detection(
+    found_rings ? target_ellipses : std::vector<cv::RotatedRect>{*followed}, config_);
+  if (dot) {
+    const double focal_px = (config_.camera_matrix(0, 0) + config_.camera_matrix(1, 1)) / 2.0;
+    detection.dot = dot;
+    detection.dot_radius_normalized = dot->radius_px / focal_px;
+  }
+  return detection;
 }
 
 }  // namespace perception

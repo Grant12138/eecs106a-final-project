@@ -4,6 +4,7 @@ from estimation.geometry import (
     CAMERA_TOP_TOWARD_NOSE,
     ground_sigma,
     GroundPoint,
+    locate_dot,
     locate_on_ground,
     rotation_from_quaternion,
 )
@@ -135,3 +136,16 @@ def test_sigma_grows_with_height_and_angle():
     assert ground_sigma(below, angle, 0.05) == pytest.approx(15.0 * angle)
     assert ground_sigma(oblique, angle, 0.05) == pytest.approx(4 * 15.0 * angle)
     assert ground_sigma(low, angle, 0.05) == pytest.approx(0.05)
+
+
+def test_dot_is_located_without_knowing_the_ground():
+    rng = np.random.default_rng(1)
+    t_bc = np.array([-0.2, 0.0, 0.1])
+    for _ in range(50):
+        R_nb = rotation_from_quaternion(quaternion(*rng.uniform(-0.2, 0.2, 2), rng.uniform(-3, 3)))
+        p_n = rng.uniform(-5, 5, 3)
+        dot = p_n + [*rng.uniform(-0.5, 0.5, 2), rng.uniform(1.0, 4.0)]
+        in_camera = CAMERA_TOP_TOWARD_NOSE.T @ (R_nb.T @ (dot - p_n) - t_bc)
+        x, y, depth = in_camera[0] / in_camera[2], in_camera[1] / in_camera[2], in_camera[2]
+        found = locate_dot(x, y, depth, R_nb, p_n, CAMERA_TOP_TOWARD_NOSE, t_bc)
+        assert np.allclose(found, dot)

@@ -12,7 +12,10 @@ reacts to arming it saw happen (disarmed, then armed), so starting the node
 next to a drone that's already armed never takes it over.
 
 Positions are PX4 local NED (m). Heights are measured up from where the
-reference point sat on the pad when the mission started.
+reference point sat on the pad when the mission started, by PX4's height. In
+DESCEND, once the estimator has measured the ground at the target from the
+center dot, they're measured up from where the reference point will be when
+landed there.
 """
 
 from dataclasses import dataclass, field
@@ -71,12 +74,15 @@ class MissionConfig:
     descent_speed: float = 1.0         # m/s above slow_below_height
     slow_descent_speed: float = 0.5    # m/s below slow_below_height
     slow_below_height: float = 4.0     # m
-    land_height: float = 2.0           # Hand over to PX4's land mode below this (m)
+    land_height: float = 0.8           # Hand over to PX4's land mode below this (m)
+    land_height_without_dot: float = 2.0  # Same, if the dot hasn't given the height (m)
+    commit_height: float = 2.0         # Target lost below this: land instead of aborting (m)
     arrive_radius: float = 1.0         # Transit is done within this of the coordinate (m)
     align_radius: float = 0.3          # Aligned within this of the estimate (m)
     realign_radius: float = 1.0        # Pause the descent beyond this (m)
     acquire_timeout: float = 20.0      # s
     target_lost_timeout: float = 2.0   # No accepted detection for this long (s)
+    commit_lost_timeout: float = 0.5   # Same, below commit_height (s)
     estimate_timeout: float = 1.0      # No TargetEstimate message for this long (s)
     max_retries: int = 1
     require_rtk_fix: bool = True
@@ -101,6 +107,8 @@ class TargetInfo:
     east: float
     last_detection: float  # Capture time of the latest accepted detection
     received: float        # When this estimate arrived
+    # Reference point's Down when landed on the target, if the dot has given it
+    landed_down: Optional[float] = None
 
 
 @dataclass
@@ -363,8 +371,17 @@ class Mission:
 
     def _descend(self, v: VehicleState) -> Output:
         cfg = self.config
-        target = self._target_seen(v)
+        height, land_height = self._height(v), cfg.land_height_without_dot
+        if v.target is not None and v.target.landed_down is not None:
+            height, land_height = v.target.landed_down - float(v.position[2]), cfg.land_height
+
+        committed = cfg.end == 'land' and height < cfg.commit_height
+        target = self._target_seen(
+            v, cfg.commit_lost_timeout if committed else cfg.target_lost_timeout)
         if target is None:
+            if committed:
+                self._enter(State.LAND, f'target lost at {height:.1f} m')
+                return self._land(v)
             self._enter(State.ABORT, 'target lost')
             return self._abort(v)
 
@@ -376,18 +393,18 @@ class Mission:
             self._paused = True
             self._log(f'{error:.1f} m off the target: holding height to re-align')
 
-        height = self._height(v)
         goal_height = None
         # Don't let the height setpoint run more than 1 m ahead of the drone
         if not self._paused and self._setpoint[2] - v.position[2] < 1.0:
-            goal_height = cfg.slow_below_height if cfg.end == 'descend' else cfg.land_height - 0.5
+            goal_height = cfg.slow_below_height if cfg.end == 'descend' else land_height - 0.5
+            goal_height += self._height(v) - height  # _move measures from the pad
         speed_z = cfg.descent_speed if height > cfg.slow_below_height else cfg.slow_descent_speed
         output = self._move(
             goal_xy=target, speed_xy=cfg.align_speed, goal_height=goal_height, speed_z=speed_z)
 
         if cfg.end == 'descend' and height <= cfg.slow_below_height + 0.2:
             self._enter(State.HOLD)
-        elif cfg.end == 'land' and height < cfg.land_height:
+        elif cfg.end == 'land' and height < land_height:
             self._enter(State.LAND)
         return output
 
@@ -452,14 +469,18 @@ class Mission:
     def _height(self, v: VehicleState) -> float:
         return self._pad_down - float(v.position[2])
 
-    def _target_seen(self, v: VehicleState) -> Optional[np.ndarray]:
+    def _target_seen(
+        self, v: VehicleState, lost_timeout: Optional[float] = None
+    ) -> Optional[np.ndarray]:
         """Return the estimate's (north, east) if it's valid and the target is in view."""
+        if lost_timeout is None:
+            lost_timeout = self.config.target_lost_timeout
         t = v.target
         if t is None or not t.valid:
             return None
         if v.time - t.received > self.config.estimate_timeout:
             return None
-        if v.time - t.last_detection > self.config.target_lost_timeout:
+        if v.time - t.last_detection > lost_timeout:
             return None
         return np.array([t.north, t.east])
 

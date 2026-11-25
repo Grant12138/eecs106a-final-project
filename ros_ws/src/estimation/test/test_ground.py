@@ -1,4 +1,4 @@
-from estimation.ground import GroundTracker
+from estimation.ground import DotGround, GroundTracker
 import pytest
 
 
@@ -56,3 +56,34 @@ def test_shift_follows_a_height_reset():
     sit_on_pad(tracker, 0.0, 3.0, 0.0)
     tracker.shift(-0.3)
     assert tracker.ground_down == pytest.approx(-0.1)
+
+
+def test_dot_ground_needs_several_sightings():
+    ground = DotGround(min_sightings=5)
+    for _ in range(4):
+        ground.add(1.0)
+    assert ground.ground_down is None
+    ground.add(1.0)
+    assert ground.ground_down == pytest.approx(1.0)
+
+
+def test_dot_ground_uses_recent_sightings_and_rejects_a_bad_one():
+    ground = DotGround(window=15)
+    for _ in range(30):
+        ground.add(1.0)
+    for i in range(15):
+        ground.add(9.0 if i == 7 else 1.3)
+    assert ground.ground_down == pytest.approx(1.3)
+
+
+def test_dot_ground_follows_a_height_reset_and_can_start_over():
+    ground = DotGround(window=15, min_sightings=5)
+    for _ in range(20):
+        ground.add(1.0)
+    ground.shift(-0.4)
+    assert ground.ground_down == pytest.approx(0.6)
+    for _ in range(20):
+        ground.add(0.5)  # Still limited to the window after a shift
+    assert ground.ground_down == pytest.approx(0.5)
+    ground.reset()
+    assert ground.ground_down is None
