@@ -19,6 +19,11 @@ float64 landed_down
 # 1-sigma uncertainty of north and east, in meters.
 float64 std_dev
 
+# Pickup box: the direction its long side points, as a heading (rad, from north toward east).
+# The box looks the same turned half a turn, so it's within -pi/2 to pi/2. NaN until the box
+# has been seen a few times.
+float64 box_yaw
+
 # Detections accepted since the filter last (re)started.
 uint32 num_detections
 

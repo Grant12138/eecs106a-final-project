@@ -1,3 +1,5 @@
+import math
+
 from mission.geo import reproject
 from mission.state_machine import (
     Command,
@@ -6,6 +8,8 @@ from mission.state_machine import (
     MissionConfig,
     NAV_STATE_OFFBOARD,
     State,
+    wrap_angle,
+    wrap_half_turn,
 )
 import numpy as np
 import pytest
@@ -260,3 +264,71 @@ def test_goes_on_if_it_cannot_see_the_gcp_to_check():
     run(mission, sim, 300, until=lambda: mission.state == State.DONE)
     assert states_visited(mission)[-3:] == ['LAND', 'RELEASE', 'DONE']
     assert np.linalg.norm(sim.box - TARGET) < 0.3
+
+
+# Turning the claw square to the box. The drone starts facing east (90 deg).
+
+def twisted_box(box_yaw_deg, jaw_axis_deg=90.0, **config):
+    """Return a pickup mission with the box turned and jaws closing jaw_axis_deg from the nose."""
+    mission, sim = make(gripper_jaw_axis_deg=jaw_axis_deg, **config)
+    sim.box_yaw = math.radians(box_yaw_deg)
+    sim.jaw_axis_deg = jaw_axis_deg
+    return mission, sim
+
+
+def twist(sim):
+    """How far the jaws are from closing straight across the box (deg)."""
+    jaws = sim.heading + math.radians(sim.jaw_axis_deg)
+    return abs(math.degrees(wrap_half_turn(jaws - (sim.box_yaw + math.pi / 2))))
+
+
+@pytest.mark.parametrize('box_yaw, jaw_axis, turn', [
+    (30, 90, -60),
+    (-20, 0, -20),
+    (80, 90, -10),
+    (170, 90, 80),   # Not -100: either way across the box is fine
+    (0, 0, 0),
+])
+def test_turns_the_jaws_square_to_the_box_the_short_way(box_yaw, jaw_axis, turn):
+    mission, sim = twisted_box(box_yaw, jaw_axis)
+    fly(mission, sim)
+    assert states_visited(mission) == FULL_FLIGHT
+    assert sim.twist_at_grip < 5.0
+    assert np.linalg.norm(sim.box - TARGET) < 0.3
+    # The delivery leg keeps the heading it landed on the box with
+    assert math.degrees(wrap_angle(sim.heading - math.radians(90))) == pytest.approx(turn, abs=5)
+
+
+def test_turns_the_claw_around_its_offset():
+    mission, sim = twisted_box(30, gripper_offset=(0.15, -0.05))
+    fly(mission, sim)
+    assert states_visited(mission) == FULL_FLIGHT
+    assert sim.twist_at_grip < 5.0
+    assert np.linalg.norm(sim.claw_at_grip - PICKUP) < 0.05
+
+
+def test_turns_while_holding_low_for_the_descend_ending():
+    mission, sim = twisted_box(30, pickup_end='descend', hold_time=8.0)
+    sim.armed = True
+    run(mission, sim, 200, until=lambda: mission.state == State.HOLD)
+    run(mission, sim, 6)
+    assert twist(sim) < 3.0
+
+
+def test_without_the_jaw_axis_it_keeps_its_heading_and_misses_a_turned_box():
+    mission, sim = make()
+    sim.box_yaw = 0.0          # Long side north-south
+    sim.jaw_axis_deg = 90.0    # Facing east, the jaws close north-south: along the long side
+    fly(mission, sim)
+    assert sim.heading == pytest.approx(math.radians(90))
+    assert sim.twist_at_grip == pytest.approx(90.0, abs=3)
+    assert any('still on the GCP' in m for m in mission.messages)
+
+
+def test_waits_over_the_box_until_square_then_lands_anyway():
+    mission, sim = twisted_box(30)
+    sim.yaw_rate = math.radians(1.0)  # Turns far too slowly to get there
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.LAND)
+    assert any('deg off the box' in m and 'landing anyway' in m for m in mission.messages)
+    assert sim.height() == pytest.approx(0.4, abs=0.1)

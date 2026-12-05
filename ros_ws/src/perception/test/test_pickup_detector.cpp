@@ -289,6 +289,38 @@ TEST(PickupDetector, FindsTheBoxOnTheGcp)
   EXPECT_NEAR(depth, 1.8 - scene.box_height, 0.15 * 1.7);
 }
 
+// The angle between two directions, either way along each (0-90 degrees)
+double axis_difference_deg(const cv::Point2d & a, const cv::Point2d & b)
+{
+  const double angle = std::atan2(a.x * b.y - a.y * b.x, a.dot(b)) * 180.0 / kPi;
+  return std::abs(angle - 180.0 * std::round(angle / 180.0));
+}
+
+TEST(PickupDetector, ReportsWhichWayTheBoxPoints)
+{
+  for (const double box_yaw : {0.0, 0.5, 1.2, -0.9, 1.57}) {
+    for (const Camera & camera : {
+        make_camera({0.0, 0.0, 1.5}),
+        make_camera({0.25, -0.15, 1.2}, 40.0, 3.0, -2.0, true),
+        make_camera({-0.1, 0.2, 0.6}, -70.0, -2.0, 2.0, true)})
+    {
+      Scene scene;
+      scene.box_yaw = box_yaw;
+      const auto detection = PickupDetector(make_config(camera)).detect(render(camera, scene));
+      ASSERT_TRUE(detection && detection->box && detection->axis_end_normalized)
+        << "box at " << box_yaw << " rad, camera at " << camera.position[2] << " m";
+      // Where the box's long side really points, seen from the camera
+      const double h = scene.box_height;
+      const cv::Point2d center = expected_ray(camera, {0.0, 0.0, h});
+      const cv::Point2d along = expected_ray(
+        camera, {0.03 * std::cos(box_yaw), 0.03 * std::sin(box_yaw), h}) - center;
+      const cv::Point2d reported = *detection->axis_end_normalized - detection->center_normalized;
+      EXPECT_LT(axis_difference_deg(reported, along), 3.0)
+        << "box at " << box_yaw << " rad, camera at " << camera.position[2] << " m";
+    }
+  }
+}
+
 TEST(PickupDetector, FollowsTheBoxOnceTheGcpIsOutOfView)
 {
   const Scene scene;

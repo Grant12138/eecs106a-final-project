@@ -4,10 +4,12 @@ import math
 from typing import Optional
 
 from builtin_interfaces.msg import Time
+from estimation.axis import AxisTracker
 from estimation.clock_offset import ClockOffset
 from estimation.geometry import (
     CAMERA_TOP_TOWARD_NOSE,
     ground_sigma,
+    GroundPoint,
     locate_dot,
     locate_on_ground,
     rotation_from_quaternion,
@@ -83,6 +85,7 @@ class TargetEstimator(Node):
         self._history = PoseHistory()
         self._ground = GroundTracker(reference_height)
         self._dot_ground = DotGround()
+        self._axis = AxisTracker()
         self._xy_reset_counter: Optional[int] = None
         self._z_reset_counter: Optional[int] = None
         self._quat_reset_counter: Optional[int] = None
@@ -194,10 +197,10 @@ class TargetEstimator(Node):
             ground_down = self._dot_ground.ground_down
 
         # The detected point can sit above the ground, like the top of the pickup box
+        plane_down = ground_down - msg.height_above_ground
         point = locate_on_ground(
             msg.ray_x, msg.ray_y, R_nb, position,
-            self._R_bc, self._t_bc, ground_down - msg.height_above_ground,
-            self._max_off_vertical)
+            self._R_bc, self._t_bc, plane_down, self._max_off_vertical)
         if point is None:
             return
 
@@ -206,6 +209,8 @@ class TargetEstimator(Node):
         if not self._filter.update(time, point.north, point.east, sigma):
             return
         self._last_detection = msg.header.stamp
+        if msg.has_axis:
+            self._add_axis(msg, R_nb, position, plane_down, point)
         if detections_before > 0 and self._filter.num_detections == 1:
             self.get_logger().warn(
                 'Sightings kept disagreeing with the estimate: restarted it at '
@@ -215,6 +220,23 @@ class TargetEstimator(Node):
                 f'Estimate valid: ({self._filter.north:.2f}, {self._filter.east:.2f}) '
                 f'+- {self._filter.std_dev:.2f} m')
         self._was_valid = self._filter.valid
+
+    def _add_axis(
+        self, msg: TargetDetection, R_nb: np.ndarray, position: np.ndarray, plane_down: float,
+        point: GroundPoint
+    ) -> None:
+        """Turn the box's long side into a heading by placing its end on its middle's plane."""
+        end = locate_on_ground(
+            msg.axis_ray_x, msg.axis_ray_y, R_nb, position,
+            self._R_bc, self._t_bc, plane_down, self._max_off_vertical)
+        if end is None or (end.north, end.east) == (point.north, point.east):
+            return
+        first = self._axis.yaw is None
+        self._axis.add(math.atan2(end.east - point.east, end.north - point.north))
+        if first and self._axis.yaw is not None:
+            self.get_logger().info(
+                f'The {self._dot_name} points {math.degrees(self._axis.yaw) % 180.0:.0f} deg '
+                'from north (or the opposite way)')
 
     def _measure_ground(
         self, msg: TargetDetection, R_nb: np.ndarray, position: np.ndarray, pad_ground_down: float
@@ -256,6 +278,8 @@ class TargetEstimator(Node):
         if dot_ground_down is not None:
             estimate.landed_down = dot_ground_down - self._ground.reference_height
         estimate.std_dev = self._filter.std_dev if self._filter.has_estimate else math.nan
+        box_yaw = self._axis.yaw
+        estimate.box_yaw = box_yaw if box_yaw is not None else math.nan
         estimate.num_detections = self._filter.num_detections
         estimate.last_detection = self._last_detection
         self._estimate_pub.publish(estimate)

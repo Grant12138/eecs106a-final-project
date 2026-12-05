@@ -294,7 +294,11 @@ std::vector<Box> find_box_candidates(
       continue;
     }
     if (debug) {debug->box_candidates.push_back(rect);}
-    candidates.push_back(Box{rect.center, length, width});
+    cv::Point2f corners[4];
+    rect.points(corners);
+    cv::Point2d axis = corners[1] - corners[0];
+    if (cv::norm(corners[2] - corners[1]) > cv::norm(axis)) {axis = corners[2] - corners[1];}
+    candidates.push_back(Box{rect.center, length, width, axis / cv::norm(axis)});
   }
   return candidates;
 }
@@ -413,6 +417,10 @@ std::optional<PickupDetection> PickupDetector::detect(
   if (box) {
     detection.height_above_ground = config_.box_height;
     detection.box_size_normalized = std::sqrt(box->length_px * box->width_px) / 2.0 / focal_px;
+    const cv::Point2d end = box->center + box->axis * (box->length_px / 2.0);
+    detection.axis_end_normalized = cv::Point2d(
+      (end.x - camera_matrix(0, 2)) / camera_matrix(0, 0),
+      (end.y - camera_matrix(1, 2)) / camera_matrix(1, 1));
   }
   return detection;
 }

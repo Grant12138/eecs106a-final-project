@@ -168,6 +168,7 @@ Given a pickup coordinate, the drone first picks up the box from its GCP, then l
    | Parameter | Section | Value |
    |---|---|---|
    | `gripper_offset` | `mission` | Claw's center from the IMU: forward, right (m). The mission puts the claw, not the IMU, over the box and the target |
+   | `gripper_jaw_axis_deg` | `mission` | Which way the jaws close, degrees clockwise from the nose: 0 if front to back, 90 if side to side. Set, the drone turns over the box so the jaws close across its short side. Left out, it keeps the heading it armed with |
    | `gcp_side` | `pickup_detector` | The GCP's side (m): 0.6 for the numbered GCPs. The black number on it is fine |
    | `box_length`, `box_width`, `box_height` | `pickup_detector` | The box (m). The pickup estimator takes the box's size from here |
    | `ignore_regions` | `pickup_detector` | Where the landing legs are in the image (pixels). Their red stripes look like the box. Recheck after mounting the claw, and add it if it shows |
@@ -183,7 +184,7 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 |---|---|---|
 | `transit` | Fly to the box at 6 m, hover 10 s, land there | |
 | `align` | Hold over the box at 6 m for 10 s, land | |
-| `descend` | Descend over the box to 1.5 m, hold 10 s, land | |
+| `descend` | Descend over the box to 1.5 m, hold 10 s, land. Shows the turn to the box | |
 | `land` | Land on the box with the claw open | |
 | `grip` | Land on the box and close the claw | |
 | `deliver` (default) | All of it, then on to the target | Yes |
@@ -194,8 +195,8 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 |---|---|---|
 | TAKEOFF, TRANSIT | Climbs to 6 m and flies to the box, opening the claw on the way | `Asking the gripper to release`, `Gripper: claw open` |
 | ACQUIRE, ALIGN | Finds the GCP, puts the claw over it. Won't descend until the claw has opened | Pickup estimator: `Estimate valid` |
-| DESCEND | Below about 2.5 m follows the box itself; the height comes from its size | Pickup estimator: `Measuring height from the box` |
-| LAND | At 0.4 m, once the claw is within 5 cm of the box (or after 5 s), PX4 lands and disarms | `Still N m off the box after 5 s: landing anyway` if it never got that close |
+| DESCEND | Below about 2.5 m follows the box itself; the height comes from its size. Once the box is in view, turns at 15°/s so the jaws close across its short side, whichever way is shorter (at most 90°) | Pickup estimator: `Measuring height from the box`, `The box points N deg from north` |
+| LAND | At 0.4 m, once the claw is within 5 cm of the box and within 5° of square to it (or after 5 s), PX4 lands and disarms | `Still N m and M deg off the box after 5 s: landing anyway` if it never got that close |
 | GRIP | Closes the claw | `LAND -> GRIP: landed on the box and disarmed`, `Gripper: claw closed` |
 | REARM | Switches to offboard and arms itself | `Sent offboard command`, `Sent arm command`, `Armed in offboard: climbing` |
 | VERIFY | Climbs to 2 m and looks at the GCP for 3 s | `Box picked up: the GCP is empty in N of M frames`. If the box is still there in at least half: lands and tries once more |
@@ -215,7 +216,7 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 | `ALIGN -> ABORT: the claw did not open` | The gripper didn't confirm in 10 s: test it with `ros2 service call` |
 | `GRIP -> DONE: the claw did not close` | Same; the drone stays on the box |
 | `REARM -> DONE: PX4 would not switch to offboard and arm` | Read the reason in QGroundControl; the drone stays on the box |
-| `The box is still on the GCP …` | Check `gripper_offset` and the claw's reach. After one retry, the drone goes on to the target anyway and still opens the claw there |
+| `The box is still on the GCP …` | Check `gripper_offset`, `gripper_jaw_axis_deg` and the claw's reach. After one retry, the drone goes on to the target anyway and still opens the claw there |
 | `Saw the GCP in only N frames: could not check for the box` | Goes on to the target. Check the camera's view of the GCP from 2 m |
 
 ### On the desk

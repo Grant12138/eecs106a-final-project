@@ -131,6 +131,14 @@ class MissionConfig:
     # Claw's position from the reference point (PX4's, the IMU): forward, right (m). The
     # mission puts the claw, not the reference point, over the box and over the target.
     gripper_offset: Tuple[float, float] = (0.0, 0.0)
+    # Which way the claw's jaws close, in degrees clockwise from the nose: 0 if they close
+    # front to back, 90 if side to side. Over the box, the mission turns the drone so they
+    # close across the box's short side. NaN: don't turn; keep the heading from arming.
+    gripper_jaw_axis_deg: float = math.nan
+    # Turn this fast (deg/s): well under the estimator's max_angular_rate_deg, above which it
+    # drops sightings
+    pickup_yaw_rate_deg: float = 15.0
+    pickup_yaw_tolerance_deg: float = 5.0  # Jaws this square to the box before handing over
     gripper_timeout: float = 10.0      # Wait this long for the claw to open or close (s)
     verify_height: float = 2.0         # Look back down at the GCP from this height (m)
     verify_time: float = 3.0           # For this long (s)
@@ -157,6 +165,8 @@ class TargetInfo:
     received: float        # When this estimate arrived
     # Reference point's Down when landed on the target, if the dot has given it
     landed_down: Optional[float] = None
+    # Pickup box: its long side as a heading (rad), either way along it, once it's been seen
+    box_yaw: Optional[float] = None
 
 
 @dataclass
@@ -196,6 +206,16 @@ class Setpoint:
 class Output:
     setpoint: Optional[Setpoint] = None  # None: don't stream offboard setpoints
     commands: List[Command] = field(default_factory=list)
+
+
+def wrap_angle(angle: float) -> float:
+    """Wrap an angle to [-pi, pi)."""
+    return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def wrap_half_turn(angle: float) -> float:
+    """Wrap an angle to [-pi/2, pi/2): for turns where half a turn more is just as good."""
+    return (angle + math.pi / 2) % math.pi - math.pi / 2
 
 
 def step_toward(current: np.ndarray, goal: np.ndarray, max_step: float) -> np.ndarray:
@@ -504,6 +524,8 @@ class Mission:
             self._enter(State.ABORT, 'target lost')
             return self._abort(v)
 
+        if pickup:
+            self._turn_to_box(v)
         aim = self._aim(target)
         error = float(np.linalg.norm(v.position[:2] - aim))
         if self._paused and error < cfg.align_radius:
@@ -513,15 +535,21 @@ class Mission:
             self._paused = True
             self._log(f'{error:.1f} m off the target: holding height to re-align')
 
-        # Over the box, only hand over to PX4 once the claw is right above it
+        # Over the box, only hand over to PX4 once the claw is right above it, and square to
+        # it if the mission turns it
         settling = False
         if pickup and end == 'land' and height < land_height:
             if self._settle_start is None:
                 self._settle_start = v.time
             waited = v.time - self._settle_start
-            settling = error > cfg.pickup_land_radius and waited < cfg.pickup_settle_timeout
-            if not settling and error > cfg.pickup_land_radius:
-                self._log(f'Still {error:.2f} m off the box after {waited:.0f} s: landing anyway')
+            twist = self._box_yaw_error(v.heading, v)
+            twisted = twist is not None and abs(twist) > math.radians(cfg.pickup_yaw_tolerance_deg)
+            off = error > cfg.pickup_land_radius or twisted
+            settling = off and waited < cfg.pickup_settle_timeout
+            if off and not settling:
+                turned = '' if twist is None else f' and {abs(math.degrees(twist)):.0f} deg'
+                self._log(f'Still {error:.2f} m{turned} off the box after {waited:.0f} s: '
+                          'landing anyway')
 
         goal_height = None
         if settling:
@@ -546,6 +574,8 @@ class Mission:
             return self._land(v)
         target = self._target_seen(v) if self._end() != 'transit' else None
         if target is not None:
+            if self._leg == _PICKUP:
+                self._turn_to_box(v)
             return self._move(goal_xy=self._aim(target), speed_xy=self.config.align_speed)
         return self._hold()
 
@@ -764,6 +794,29 @@ class Mission:
         forward, right = self.config.gripper_offset
         c, s = math.cos(self._yaw), math.sin(self._yaw)
         return target - np.array([forward * c - right * s, forward * s + right * c])
+
+    def _box_yaw_error(self, heading: float, v: VehicleState) -> Optional[float]:
+        """
+        Return how far to turn from heading to put the jaws square to the box (rad).
+
+        The jaws should close across the box's short side, so along the long side turned a
+        quarter turn. Either way across is fine: the result is the shorter of the two turns.
+        None if the mission doesn't turn to the box or doesn't know which way it points.
+        """
+        jaw_axis = self.config.gripper_jaw_axis_deg
+        box = v.pickup_target
+        if math.isnan(jaw_axis) or box is None or box.box_yaw is None:
+            return None
+        want = box.box_yaw + math.pi / 2 - math.radians(jaw_axis)
+        return wrap_half_turn(want - heading)
+
+    def _turn_to_box(self, v: VehicleState) -> None:
+        """Turn the yaw setpoint toward putting the jaws square to the box, at a steady rate."""
+        error = self._box_yaw_error(self._yaw, v)
+        if error is None:
+            return
+        max_step = math.radians(self.config.pickup_yaw_rate_deg) * self._dt
+        self._yaw = wrap_angle(self._yaw + max(-max_step, min(max_step, error)))
 
     def _open_claw_for_pickup(self, output: Output, v: VehicleState) -> bool:
         """On the way to the box, open the claw. Return whether it's ready to land on it."""

@@ -119,6 +119,11 @@ private:
       output.confidence = detection->box ? 1.0 : 0.5;
       output.dot_radius = detection->box_size_normalized;
       output.height_above_ground = detection->height_above_ground;
+      if (detection->axis_end_normalized) {
+        output.has_axis = true;
+        output.axis_ray_x = detection->axis_end_normalized->x;
+        output.axis_ray_y = detection->axis_end_normalized->y;
+      }
     }
     if (detection && detection->box) {
       last_box_ = detection->box;

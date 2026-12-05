@@ -13,6 +13,8 @@ from mission.state_machine import (
     PickupSighting,
     TargetInfo,
     VehicleState,
+    wrap_angle,
+    wrap_half_turn,
 )
 import numpy as np
 
@@ -36,6 +38,11 @@ class SimVehicle:
     estimate of it (the box's size gives the height below 2.5 m), and a claw
     gripper_offset (forward, right) from the reference point. Closing the claw
     on the ground picks the box up if the claw is within grip_tolerance of it.
+    Given box_yaw (its long side's heading), the estimate reports it below 4 m,
+    and given jaw_axis_deg (which way the jaws close, clockwise from the nose),
+    the claw misses if they're more than max_twist_deg from square to the box.
+
+    In offboard, the heading follows the setpoint's yaw at up to yaw_rate.
     """
 
     def __init__(self, target=(20.0, 5.0), pad_down=0.05, seed=0, pickup=None):
@@ -57,6 +64,8 @@ class SimVehicle:
         self.commands = []
         self.max_height = 0.0
         self.heading = math.radians(90)
+        self.yaw_setpoint = None
+        self.yaw_rate = math.radians(60)  # rad/s
         self._sightings = 0
         self._last_detection = 0.0
         self._landed_down = None
@@ -74,6 +83,10 @@ class SimVehicle:
         self.accept_arm = True
         self.disarm_reason = None       # Set when PX4 disarms by itself after landing
         self.claw_at_grip = None        # Claw position when it last closed
+        self.box_yaw = None             # Heading of the box's long side (rad)
+        self.jaw_axis_deg = None        # Which way the jaws close (deg clockwise from the nose)
+        self.max_twist_deg = 15.0
+        self.twist_at_grip = None       # Jaws' angle from square to the box when it closed (deg)
         self._pending_gripper = None    # (time, position) of the next confirmation
         self._pickup_sightings = 0
         self._pickup_last = 0.0
@@ -124,10 +137,13 @@ class SimVehicle:
         target = None
         if self._pickup_sightings:
             estimate = self.pickup + self._rng.normal(0.0, 0.01, 2)
+            box_yaw = None
+            if self.box_yaw is not None and self._pickup_landed_down is not None:
+                box_yaw = wrap_half_turn(self.box_yaw + self._rng.normal(0.0, math.radians(1.0)))
             target = TargetInfo(
                 valid=self._pickup_sightings >= 5, north=estimate[0], east=estimate[1],
                 last_detection=self._pickup_last, received=self.time,
-                landed_down=self._pickup_landed_down)
+                landed_down=self._pickup_landed_down, box_yaw=box_yaw)
         return {'pickup_target': target, 'pickup_sighting': self._pickup_sighting,
                 'gripper': self.gripper, 'disarm_reason': self.disarm_reason}
 
@@ -148,6 +164,7 @@ class SimVehicle:
                 self._pending_gripper = (self.time + 0.5, closed)
         if output.setpoint is not None:
             self.setpoint = output.setpoint.position - [0.0, 0.0, self.px4_down_error]
+            self.yaw_setpoint = output.setpoint.yaw
 
         if self._pending_gripper is not None and self.time >= self._pending_gripper[0]:
             self._move_claw(self._pending_gripper[1])
@@ -156,6 +173,7 @@ class SimVehicle:
         if self.armed:
             if self.nav_state == NAV_STATE_OFFBOARD and self.setpoint is not None:
                 self._fly_to(self.setpoint, dt)
+                self._turn_to(self.yaw_setpoint, dt)
             elif self.nav_state == NAV_STATE_AUTO_LAND:
                 self._descend(dt)
             elif self.nav_state == NAV_STATE_AUTO_RTL:
@@ -172,7 +190,13 @@ class SimVehicle:
         if closed:
             self.claw_at_grip = self.claw()
             on_ground = self.height() < 0.01
-            if (self.box is not None and on_ground and self.box_sticks
+            fits = True
+            if self.jaw_axis_deg is not None and self.box_yaw is not None:
+                jaws = self.heading + math.radians(self.jaw_axis_deg)
+                self.twist_at_grip = abs(math.degrees(
+                    wrap_half_turn(jaws - (self.box_yaw + math.pi / 2))))
+                fits = self.twist_at_grip <= self.max_twist_deg
+            if (self.box is not None and on_ground and self.box_sticks and fits
                     and np.linalg.norm(self.claw() - self.box) <= self.grip_tolerance):
                 self.box = None
                 self.carrying = True
@@ -187,6 +211,14 @@ class SimVehicle:
         if length > limit:
             step *= limit / length
         self.position = self.position + step
+
+    def _turn_to(self, yaw, dt):
+        if yaw is None:
+            return
+        error = wrap_angle(yaw - self.heading)
+        step = error * min(1.0, dt / 0.3)
+        step = max(-self.yaw_rate * dt, min(self.yaw_rate * dt, step))
+        self.heading = wrap_angle(self.heading + step)
 
     def _descend(self, dt):
         self.position[2] = min(self.pad[2], self.position[2] + 0.7 * dt)

@@ -17,3 +17,9 @@ float64 confidence
 # Height of the detected point above the ground the target stands on (m): 0 for the
 # bullseye and the GCP's center, the box's height when it's the middle of the box's top.
 float64 height_above_ground
+
+# Which way the pickup box points: the ray to the point half its length along its long side
+# from the middle of its top, on its top like ray_x, ray_y. Only when has_axis is true.
+bool has_axis
+float64 axis_ray_x
+float64 axis_ray_y

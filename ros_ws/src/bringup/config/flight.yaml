@@ -6,7 +6,7 @@ target_estimator:
     # TODO measure: height of the IMU above the ground with the drone on the pad (m)
     reference_height: 0.265
     # TODO measure: camera lens position from the IMU, as forward, right, down (m)
-    camera_offset: [-0.21491, 0.0, 0.11871]
+    camera_offset: [-0.18, 0.0, 0.05532]
     # TODO measure: radius of the target's red center dot (m). Gives the height near the
     # target; 0.0 turns that off, and the mission hands over to PX4 at 2 m instead of 0.8 m
     dot_radius: 0.13629
@@ -36,7 +36,11 @@ mission:
     # pickup_lat: 0.0
     # pickup_lon: 0.0
     # TODO measure: the claw's center from the IMU, as forward, right (m)
-    gripper_offset: [0.0, 0.0]
+    gripper_offset: [-0.09814, 0.0]
+    # TODO measure: which way the claw's jaws close, degrees clockwise from the nose (0: front
+    # to back, 90: side to side). Set, the drone turns over the box so they close across its
+    # short side. Left out, it keeps the heading it armed with.
+    gripper_jaw_axis_deg: 90.0
     pickup_height: 6.0          # Transit and search height over the box (m)
     # Hand over to PX4's landing below this, measured by the box's size (m). Keep it high
     # enough that the box is still in view: see RUNNING.md, Pickup.

@@ -165,7 +165,8 @@ class MissionNode(Node):
         return TargetInfo(
             valid=msg.valid, north=msg.north, east=msg.east,
             last_detection=stamp_to_seconds(msg.last_detection), received=self._now(),
-            landed_down=msg.landed_down if math.isfinite(msg.landed_down) else None)
+            landed_down=msg.landed_down if math.isfinite(msg.landed_down) else None,
+            box_yaw=msg.box_yaw if math.isfinite(msg.box_yaw) else None)
 
     def _on_pickup_detection(self, msg: TargetDetection) -> None:
         if msg.detected:

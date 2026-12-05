@@ -34,8 +34,8 @@ Deferred until landing works: autonomous search over an area, human tracking.
 | `target_detector` | Runs the CV on the newest frame (queue depth 1); keeps the image stamp | `/camera/image_raw` | `TargetDetection` every frame (with a `detected` flag), throttled debug image |
 | `target_estimator` | Ray → ground point in local NED; filters over time | `TargetDetection`, `VehicleAttitude`, `VehicleLocalPosition` | `TargetEstimate` |
 | `mission` | Offboard state machine and safety checks | `TargetEstimate`, `VehicleLocalPosition`, `VehicleStatus` | `OffboardControlMode`, `TrajectorySetpoint`, `VehicleCommand` |
-| `pickup_detector` | Pickup only. Finds the GCP (one in the flying area): a colorless square on the grass with a black/white X inside (center where the diagonals cross), then the red box top itself up close | `/camera/image_raw` | `TargetDetection` on `pickup_detection`, with `height_above_ground` set for the box |
-| `pickup_estimator` | Pickup only. A second `target_estimator`: the box's size gives the height, like the dot | `pickup_detection`, PX4 | `TargetEstimate` on `pickup_estimate` |
+| `pickup_detector` | Pickup only. Finds the GCP (one in the flying area): a colorless square on the grass with a black/white X inside (center where the diagonals cross), then the red box top itself up close | `/camera/image_raw` | `TargetDetection` on `pickup_detection`, with `height_above_ground` set for the box, and which way its long side points |
+| `pickup_estimator` | Pickup only. A second `target_estimator`: the box's size gives the height, like the dot, and it reports which way the box points (`box_yaw`) | `pickup_detection`, PX4 | `TargetEstimate` on `pickup_estimate` |
 | `gripper` | Pickup only. Opens and closes the claw through its Pico over USB serial | | Services `/gripper/grip`, `/gripper/release` |
 | `MicroXRCEAgent` | Bridges ROS 2 ↔ PX4 over serial (TELEM2, 921600 baud) | | |
 
@@ -138,7 +138,7 @@ Error budget at 15 m (every term shrinks as the drone descends):
 | LAND | `VEHICLE_CMD_NAV_LAND`: PX4 lands in place and disarms | Disarmed |
 | ABORT | Target lost > 2 s (above 2 m in DESCEND) or fault: hold, climb to 12 m, retry once; then RTL | |
 
-With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it), handing over at 0.4 m by the box's size once the claw is within 5 cm. Then:
+With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it), turning so the jaws close across the box's short side (if `gripper_jaw_axis_deg` is set), and handing over at 0.4 m by the box's size once the claw is within 5 cm and 5° of square. Then:
 
 | State | Action | Exit |
 |---|---|---|

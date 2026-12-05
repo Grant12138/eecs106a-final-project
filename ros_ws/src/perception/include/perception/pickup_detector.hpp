@@ -79,6 +79,7 @@ struct Box
   cv::Point2d center;
   double length_px = 0.0;
   double width_px = 0.0;
+  cv::Point2d axis{1.0, 0.0};   // Unit vector along the long side (either way along it)
 };
 
 struct PickupDetection
@@ -92,6 +93,9 @@ struct PickupDetection
   double height_above_ground = 0.0;
   // sqrt(length x width) / 2 of the box's top over the focal length; 0 without the box
   double box_size_normalized = 0.0;
+  // With the box: the ray to the point half its length along its long side from the middle
+  // of its top. With center_normalized, it gives which way the box points.
+  std::optional<cv::Point2d> axis_end_normalized;
 };
 
 struct PickupDebugInfo
