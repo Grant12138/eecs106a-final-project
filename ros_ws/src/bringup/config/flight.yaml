@@ -9,7 +9,7 @@ target_estimator:
     camera_offset: [-0.21491, 0.0, 0.11871]
     # TODO measure: radius of the target's red center dot (m). Gives the height near the
     # target; 0.0 turns that off, and the mission hands over to PX4 at 2 m instead of 0.8 m
-    dot_radius: 0.145
+    dot_radius: 0.13629
     # Camera rotation relative to the body, row by row: pointing down with the top of the
     # image toward the nose, turned 1.2 deg back and 1.3 deg left. That cancels a tilt
     # fitted from the RTK-fixed flights 1210 and 1216 (sightings from higher up landed
