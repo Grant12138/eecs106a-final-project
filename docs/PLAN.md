@@ -34,6 +34,9 @@ Deferred until landing works: autonomous search over an area, human tracking.
 | `target_detector` | Runs the CV on the newest frame (queue depth 1); keeps the image stamp | `/camera/image_raw` | `TargetDetection` every frame (with a `detected` flag), throttled debug image |
 | `target_estimator` | Ray → ground point in local NED; filters over time | `TargetDetection`, `VehicleAttitude`, `VehicleLocalPosition` | `TargetEstimate` |
 | `mission` | Offboard state machine and safety checks | `TargetEstimate`, `VehicleLocalPosition`, `VehicleStatus` | `OffboardControlMode`, `TrajectorySetpoint`, `VehicleCommand` |
+| `pickup_detector` | Pickup only. Finds the GCP (one in the flying area): a colorless square on the grass with a black/white X inside (center where the diagonals cross), then the red box top itself up close | `/camera/image_raw` | `TargetDetection` on `pickup_detection`, with `height_above_ground` set for the box |
+| `pickup_estimator` | Pickup only. A second `target_estimator`: the box's size gives the height, like the dot | `pickup_detection`, PX4 | `TargetEstimate` on `pickup_estimate` |
+| `gripper` | Pickup only. Opens and closes the claw through its Pico over USB serial | | Services `/gripper/grip`, `/gripper/release` |
 | `MicroXRCEAgent` | Bridges ROS 2 ↔ PX4 over serial (TELEM2, 921600 baud) | | |
 
 - `camera` and `target_detector` are C++ components in one `component_container_mt` with intra-process communication, so frames are handed over by pointer, never serialized.
@@ -134,6 +137,15 @@ Error budget at 15 m (every term shrinks as the drone descends):
 | DESCEND | Descend at 1 m/s to 4 m, then 0.5 m/s, tracking the estimate | < 0.8 m by the center dot (2 m by PX4's height without it) → LAND; target lost > 0.5 s below 2 m → LAND; error > 1 m → pause and re-align |
 | LAND | `VEHICLE_CMD_NAV_LAND`: PX4 lands in place and disarms | Disarmed |
 | ABORT | Target lost > 2 s (above 2 m in DESCEND) or fault: hold, climb to 12 m, retry once; then RTL | |
+
+With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it), handing over at 0.4 m by the box's size once the claw is within 5 cm. Then:
+
+| State | Action | Exit |
+|---|---|---|
+| GRIP | Landed and disarmed by PX4: close the claw | Claw closed → REARM; any other disarm → DONE |
+| REARM | Stream setpoints, switch to Offboard, arm | Armed in offboard → VERIFY; mode change → OVERRIDDEN |
+| VERIFY | Climb to 2 m, watch the GCP for 3 s | GCP seen empty → TAKEOFF to 12 m and the usual landing; box still there → land on it again (once); GCP not seen → go on |
+| RELEASE | After the landing on the target: open the claw | DONE |
 
 Safety: the safety pilot can switch to Position mode at any time. Setpoints and heartbeat at ≥ 20 Hz. PX4 params: offboard-loss failsafe (`COM_OF_LOSS_T`, `COM_OBL_RC_ACT`), geofence (`GF_MAX_VER_DIST` = 15 m, horizontal limit), velocity limits.
 

@@ -10,11 +10,14 @@ target_estimator:
     # TODO measure: radius of the target's red center dot (m). Gives the height near the
     # target; 0.0 turns that off, and the mission hands over to PX4 at 2 m instead of 0.8 m
     dot_radius: 0.145
-    # Camera rotation relative to the body, row by row. This default is the camera
-    # pointing down with the top of the image toward the nose.
-    camera_rotation: [0.0, -1.0, 0.0,
-                      1.0, 0.0, 0.0,
-                      0.0, 0.0, 1.0]
+    # Camera rotation relative to the body, row by row: pointing down with the top of the
+    # image toward the nose, turned 1.2 deg back and 1.3 deg left. That cancels a tilt
+    # fitted from the RTK-fixed flights 1210 and 1216 (sightings from higher up landed
+    # forward and right). Refit it after changing the camera mount, the calibration or
+    # PX4's level calibration. Uncorrected: [0, -1, 0,  1, 0, 0,  0, 0, 1]
+    camera_rotation: [-0.000475, -0.999781, -0.020937,
+                      0.999743, 0.0, -0.022687,
+                      0.022682, -0.020942, 0.999523]
 
 mission:
   ros__parameters:
@@ -27,3 +30,44 @@ mission:
     max_height: 15.0
     takeoff_delay: 5.0
     # How far the flight goes is the launch file's `end` argument, not set here.
+
+    # Pickup: the box's coordinate, on its GCP (degrees). With both set (here or on the
+    # launch command), the drone picks up the box first, then delivers it to the target.
+    # pickup_lat: 0.0
+    # pickup_lon: 0.0
+    # TODO measure: the claw's center from the IMU, as forward, right (m)
+    gripper_offset: [0.0, 0.0]
+    pickup_height: 6.0          # Transit and search height over the box (m)
+    # Hand over to PX4's landing below this, measured by the box's size (m). Keep it high
+    # enough that the box is still in view: see RUNNING.md, Pickup.
+    pickup_land_height: 0.4
+    pickup_land_radius: 0.05    # Claw within this of the box before handing over (m)
+    # How far the pickup goes is the launch file's `pickup_end` argument, not set here.
+
+pickup_detector:
+  ros__parameters:
+    gcp_side: 0.6   # The numbered 0.6 m GCPs
+    # TODO measure: the box (m)
+    box_length: 0.069
+    box_width: 0.046
+    box_height: 0.0945
+    # Image areas, in pixels, where the drone's landing legs are: their red stripes look
+    # like the box's top. x_min, y_min, x_max, y_max for each.
+    ignore_regions: [250, 0, 400, 320,
+                     940, 0, 1100, 320]
+
+# The pickup estimator copies target_estimator's parameters (camera mount and all) and
+# takes the box's size from pickup_detector. Anything set here overrides those.
+pickup_estimator:
+  ros__parameters:
+    max_dot_depth: 2.5
+
+gripper:
+  ros__parameters:
+    port: /dev/ttyACM0   # The Pico's USB serial port; see RUNNING.md for a fixed name
+    # TODO from the claw's builder: the Pico's z for the claw open (around the box with
+    # room to spare), and closed on the box. The gripper node won't start without them.
+    open_z: 70.0
+    grip_z: 44.0
+    timeout: 1.0         # For the Pico's answer (s)
+    travel_time: 1.0     # For the servo to get there after the Pico answers (s)

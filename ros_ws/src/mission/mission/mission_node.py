@@ -3,8 +3,17 @@
 import dataclasses
 import math
 
-from interfaces.msg import TargetEstimate
-from mission.state_machine import Command, Mission, MissionConfig, TargetInfo, VehicleState
+from interfaces.msg import TargetDetection, TargetEstimate
+from mission.state_machine import (
+    Command,
+    GRIPPER_CLOSED,
+    GRIPPER_OPEN,
+    Mission,
+    MissionConfig,
+    PickupSighting,
+    TargetInfo,
+    VehicleState,
+)
 import numpy as np
 from px4_msgs.msg import (
     OffboardControlMode,
@@ -41,6 +50,10 @@ class MissionNode(Node):
 
     The mission starts when the pilot arms the drone. Service: ~/abort
     (std_srvs/Trigger). Publishes the current state on ~/state.
+
+    Given pickup_lat and pickup_lon, it also follows pickup_estimate and
+    pickup_detection, and calls the gripper node's /gripper/grip and
+    /gripper/release services (std_srvs/Trigger).
     """
 
     def __init__(self):
@@ -49,13 +62,20 @@ class MissionNode(Node):
         target_lon = self._param('target_lon', math.nan)
         if not (math.isfinite(target_lat) and math.isfinite(target_lon)):
             raise ValueError('Set the target_lat and target_lon parameters (degrees)')
+        pickup_lat = self._param('pickup_lat', math.nan)
+        pickup_lon = self._param('pickup_lon', math.nan)
+        if math.isfinite(pickup_lat) != math.isfinite(pickup_lon):
+            raise ValueError('Set both pickup_lat and pickup_lon, or neither')
+        has_pickup = math.isfinite(pickup_lat)
         defaults = MissionConfig()
         config = MissionConfig(**{
             f.name: self._param(f.name, getattr(defaults, f.name))
             for f in dataclasses.fields(MissionConfig)})
         rate = self._param('rate', 20.0)
         self._system_id = self._param('px4_system_id', 1)
-        self._mission = Mission(config, target_lat, target_lon)
+        self._mission = Mission(
+            config, target_lat, target_lon,
+            pickup_lat if has_pickup else None, pickup_lon if has_pickup else None)
 
         self._status = None
         self._status_time = -math.inf
@@ -63,6 +83,10 @@ class MissionNode(Node):
         self._local_position_time = -math.inf
         self._gps_fix_type = 0
         self._target = None
+        self._pickup_target = None
+        self._pickup_sighting = None
+        self._gripper = None        # Last position the gripper node confirmed
+        self._gripper_call = None   # The service call in flight, if any
         self._last_state = None
 
         self._offboard_pub = self.create_publisher(
@@ -83,6 +107,13 @@ class MissionNode(Node):
         self.create_subscription(
             SensorGps, '/fmu/out/vehicle_gps_position', self._on_gps, qos_profile_sensor_data)
         self.create_subscription(TargetEstimate, 'target_estimate', self._on_target, 10)
+        if has_pickup:
+            self.create_subscription(
+                TargetEstimate, 'pickup_estimate', self._on_pickup_target, 10)
+            self.create_subscription(
+                TargetDetection, 'pickup_detection', self._on_pickup_detection, 10)
+            self._grip_client = self.create_client(Trigger, '/gripper/grip')
+            self._release_client = self.create_client(Trigger, '/gripper/release')
 
         self.create_service(Trigger, '~/abort', self._on_abort)
         self.create_timer(1.0 / rate, self._tick)
@@ -91,9 +122,19 @@ class MissionNode(Node):
             f'Target coordinate {target_lat:.7f}, {target_lon:.7f}; ending: {config.end}; '
             f'cruise {config.cruise_height} m. Takes off {config.takeoff_delay:g} s after the '
             'pilot arms.')
+        if has_pickup:
+            forward, right = config.gripper_offset
+            self.get_logger().info(
+                f'Pickup first, at {pickup_lat:.7f}, {pickup_lon:.7f}; pickup ending: '
+                f'{config.pickup_end}; search height {config.pickup_height} m; claw '
+                f'{forward:+.3f} m forward, {right:+.3f} m right of the reference point.')
 
     def _param(self, name, default):
         """Declare a parameter that accepts ints for floats (e.g. 12 for 12.0)."""
+        if isinstance(default, tuple):
+            value = self.declare_parameter(
+                name, [float(x) for x in default], ParameterDescriptor(dynamic_typing=True)).value
+            return tuple(float(x) for x in value)
         value = self.declare_parameter(
             name, default, ParameterDescriptor(dynamic_typing=True)).value
         return type(default)(value)
@@ -115,10 +156,22 @@ class MissionNode(Node):
         self._gps_fix_type = msg.fix_type
 
     def _on_target(self, msg: TargetEstimate) -> None:
-        self._target = TargetInfo(
+        self._target = self._target_info(msg)
+
+    def _on_pickup_target(self, msg: TargetEstimate) -> None:
+        self._pickup_target = self._target_info(msg)
+
+    def _target_info(self, msg: TargetEstimate) -> TargetInfo:
+        return TargetInfo(
             valid=msg.valid, north=msg.north, east=msg.east,
             last_detection=stamp_to_seconds(msg.last_detection), received=self._now(),
             landed_down=msg.landed_down if math.isfinite(msg.landed_down) else None)
+
+    def _on_pickup_detection(self, msg: TargetDetection) -> None:
+        if msg.detected:
+            # The detector reports the box's top, above the ground, when the box is there
+            self._pickup_sighting = PickupSighting(
+                time=stamp_to_seconds(msg.header.stamp), box=msg.height_above_ground > 0.0)
 
     def _vehicle_state(self, now: float) -> VehicleState:
         lpos = self._local_position
@@ -139,7 +192,11 @@ class MissionNode(Node):
             failsafe=status_fresh and status.failsafe,
             ref_latlon=ref,
             gps_fix_type=self._gps_fix_type,
-            target=self._target)
+            target=self._target,
+            disarm_reason=status.latest_disarming_reason if status_fresh else None,
+            pickup_target=self._pickup_target,
+            pickup_sighting=self._pickup_sighting,
+            gripper=self._gripper)
 
     # Services
 
@@ -177,6 +234,9 @@ class MissionNode(Node):
             self._send_command(command, timestamp)
 
     def _send_command(self, command: Command, timestamp: int) -> None:
+        if command in (Command.GRIP, Command.RELEASE):
+            self._call_gripper(command)
+            return
         msg = VehicleCommand(timestamp=timestamp)
         if command == Command.OFFBOARD:
             msg.command = VehicleCommand.VEHICLE_CMD_DO_SET_MODE
@@ -186,6 +246,9 @@ class MissionNode(Node):
             msg.command = VehicleCommand.VEHICLE_CMD_NAV_LAND
         elif command == Command.RTL:
             msg.command = VehicleCommand.VEHICLE_CMD_NAV_RETURN_TO_LAUNCH
+        elif command == Command.ARM:
+            msg.command = VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM
+            msg.param1 = 1.0
         msg.target_system = self._system_id
         msg.target_component = 1
         msg.source_system = 1
@@ -193,6 +256,34 @@ class MissionNode(Node):
         msg.from_external = True
         self._command_pub.publish(msg)
         self.get_logger().info(f'Sent {command.value} command to PX4')
+
+    # Gripper
+
+    def _call_gripper(self, command: Command) -> None:
+        """Ask the gripper node to close or open the claw; the mission resends if needed."""
+        client = self._grip_client if command == Command.GRIP else self._release_client
+        if self._gripper_call is not None and not self._gripper_call.done():
+            return
+        if not client.service_is_ready():
+            self.get_logger().warn(
+                f'Gripper service {client.srv_name} not available: is the gripper node running?',
+                throttle_duration_sec=5.0)
+            return
+        self.get_logger().info(f'Asking the gripper to {command.value}')
+        self._gripper_call = client.call_async(Trigger.Request())
+        position = GRIPPER_CLOSED if command == Command.GRIP else GRIPPER_OPEN
+        self._gripper_call.add_done_callback(
+            lambda future: self._on_gripper_done(future, position))
+
+    def _on_gripper_done(self, future, position: str) -> None:
+        response = future.result()
+        if response is not None and response.success:
+            self._gripper = position
+            self.get_logger().info(f'Gripper: {response.message}')
+        else:
+            self._gripper = None
+            message = response.message if response is not None else 'no response'
+            self.get_logger().error(f'Gripper failed: {message}')
 
 
 def main(args=None):

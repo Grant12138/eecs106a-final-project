@@ -59,7 +59,57 @@ install(TARGETS target_detector_component
   RUNTIME DESTINATION bin
 )
 
+# Pickup: the GCP and the box on it, kept apart from the bullseye detector
+add_library(pickup_detector STATIC
+  src/pickup_detector.cpp
+)
+target_compile_features(pickup_detector PUBLIC cxx_std_17)
+target_include_directories(pickup_detector PUBLIC include)
+target_link_libraries(pickup_detector
+  PUBLIC opencv_core
+  PRIVATE opencv_imgproc opencv_calib3d
+)
+set_target_properties(pickup_detector PROPERTIES POSITION_INDEPENDENT_CODE on)
+
+add_executable(detect_pickup tools/detect_pickup.cpp)
+target_link_libraries(detect_pickup PRIVATE
+  pickup_detector
+  opencv_imgcodecs
+  opencv_imgproc
+)
+install(TARGETS detect_pickup
+  DESTINATION lib/${PROJECT_NAME}
+)
+
+add_library(pickup_detector_component SHARED
+  src/pickup_detector_node.cpp
+)
+target_link_libraries(pickup_detector_component PRIVATE
+  pickup_detector
+  cv_bridge::cv_bridge
+  rclcpp::rclcpp
+  rclcpp_components::component
+  ${interfaces_TARGETS}
+  ${sensor_msgs_TARGETS}
+)
+rclcpp_components_register_node(pickup_detector_component
+  PLUGIN "perception::PickupDetectorNode"
+  EXECUTABLE pickup_detector_node
+)
+install(TARGETS pickup_detector_component
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+
 if(BUILD_TESTING)
+  # Optional, so a machine without gtest still builds the detectors
+  find_package(ament_cmake_gtest QUIET)
+  if(ament_cmake_gtest_FOUND)
+    ament_add_gtest(test_pickup_detector test/test_pickup_detector.cpp)
+    target_link_libraries(test_pickup_detector pickup_detector opencv_imgproc opencv_calib3d)
+  endif()
+
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights
   # comment the line when a copyright and license is added to all source files

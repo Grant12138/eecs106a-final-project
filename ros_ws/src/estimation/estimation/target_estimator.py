@@ -55,8 +55,11 @@ class TargetEstimator(Node):
             self.declare_parameter('camera_offset', [0.0, 0.0, 0.0]).value, dtype=float)
         reference_height = self.declare_parameter('reference_height', 0.0).value
 
-        # Real radius of the target's center dot (m); 0 to not measure height from it
+        # Real radius of the target's center dot (m); 0 to not measure height from it. For
+        # the pickup box: sqrt(length x width) / 2 of its top (see TargetDetection.dot_radius).
         self._dot_radius = self.declare_parameter('dot_radius', 0.145).value
+        # What dot_radius measures, for log messages
+        self._dot_name = self.declare_parameter('dot_name', 'center dot').value
         # Farther than this the dot is too few pixels wide to measure well (m)
         self._max_dot_depth = self.declare_parameter('max_dot_depth', 4.0).value
         # Ignore dot sightings this far from the pad's ground height (m)
@@ -190,9 +193,11 @@ class TargetEstimator(Node):
         if self._dot_ground.ground_down is not None:
             ground_down = self._dot_ground.ground_down
 
+        # The detected point can sit above the ground, like the top of the pickup box
         point = locate_on_ground(
             msg.ray_x, msg.ray_y, R_nb, position,
-            self._R_bc, self._t_bc, ground_down, self._max_off_vertical)
+            self._R_bc, self._t_bc, ground_down - msg.height_above_ground,
+            self._max_off_vertical)
         if point is None:
             return
 
@@ -222,18 +227,20 @@ class TargetEstimator(Node):
             return
         down = float(locate_dot(
             msg.ray_x, msg.ray_y, depth, R_nb, position, self._R_bc, self._t_bc)[2])
+        down += msg.height_above_ground  # From the measured point down to the ground
         difference = down - pad_ground_down
         if abs(difference) > self._max_ground_difference:
             self.get_logger().warn(
-                f'Center dot puts the ground {difference:+.1f} m below the pad: ignoring it',
+                f'{self._dot_name.capitalize()} puts the ground {difference:+.1f} m below the '
+                'pad: ignoring it',
                 throttle_duration_sec=5.0)
             return
         first = self._dot_ground.ground_down is None
         self._dot_ground.add(down)
         if first and self._dot_ground.ground_down is not None:
             self.get_logger().info(
-                f'Measuring height from the center dot: ground is {difference:+.2f} m below '
-                "the pad by PX4's height")
+                f'Measuring height from the {self._dot_name}: ground is {difference:+.2f} m '
+                "below the pad by PX4's height")
 
     def _publish(self, stamp) -> None:
         estimate = TargetEstimate()

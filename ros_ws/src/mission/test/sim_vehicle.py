@@ -4,9 +4,13 @@ import math
 
 from mission.state_machine import (
     Command,
+    DISARM_REASON_AUTO_LAND,
+    GRIPPER_CLOSED,
+    GRIPPER_OPEN,
     NAV_STATE_AUTO_LAND,
     NAV_STATE_AUTO_RTL,
     NAV_STATE_OFFBOARD,
+    PickupSighting,
     TargetInfo,
     VehicleState,
 )
@@ -27,9 +31,14 @@ class SimVehicle:
 
     position is where the drone really is. PX4 reports it px4_down_error lower
     (higher if negative), and follows setpoints in its own, wrong height.
+
+    With a pickup position, there's also a box on a GCP there, a second
+    estimate of it (the box's size gives the height below 2.5 m), and a claw
+    gripper_offset (forward, right) from the reference point. Closing the claw
+    on the ground picks the box up if the claw is within grip_tolerance of it.
     """
 
-    def __init__(self, target=(20.0, 5.0), pad_down=0.05, seed=0):
+    def __init__(self, target=(20.0, 5.0), pad_down=0.05, seed=0, pickup=None):
         self.time = 100.0
         self.position = np.array([0.0, 0.0, pad_down])
         self.pad = self.position.copy()
@@ -47,13 +56,38 @@ class SimVehicle:
         self.setpoint = None
         self.commands = []
         self.max_height = 0.0
+        self.heading = math.radians(90)
         self._sightings = 0
         self._last_detection = 0.0
         self._landed_down = None
         self._rng = np.random.default_rng(seed)
 
+        # Pickup
+        self.pickup = None if pickup is None else np.array(pickup, dtype=float)
+        self.box = None if pickup is None else self.pickup.copy()  # None while carried
+        self.carrying = False
+        self.gripper = None             # What the gripper node last confirmed
+        self.gripper_ok = True          # False: commands go unanswered
+        self.gripper_offset = np.zeros(2)
+        self.grip_tolerance = 0.04
+        self.box_sticks = True          # False: the claw closes but misses the box
+        self.accept_arm = True
+        self.disarm_reason = None       # Set when PX4 disarms by itself after landing
+        self.claw_at_grip = None        # Claw position when it last closed
+        self._pending_gripper = None    # (time, position) of the next confirmation
+        self._pickup_sightings = 0
+        self._pickup_last = 0.0
+        self._pickup_landed_down = None
+        self._pickup_sighting = None
+
     def height(self):
         return self.pad[2] - self.position[2]
+
+    def claw(self):
+        """Where the claw really is (north, east)."""
+        forward, right = self.gripper_offset
+        c, s = math.cos(self.heading), math.sin(self.heading)
+        return self.position[:2] + np.array([forward * c - right * s, forward * s + right * c])
 
     def state(self):
         horizontal = np.linalg.norm(self.position[:2] - self.target)
@@ -71,10 +105,31 @@ class SimVehicle:
                 landed_down=self._landed_down)
         return VehicleState(
             time=self.time, position=self.position + [0.0, 0.0, self.px4_down_error],
-            heading=math.radians(90),
+            heading=self.heading,
             armed=self.armed if self.status_known else None,
             nav_state=self.nav_state, failsafe=self.failsafe,
-            ref_latlon=REF_LATLON, gps_fix_type=self.gps_fix_type, target=target)
+            ref_latlon=REF_LATLON, gps_fix_type=self.gps_fix_type, target=target,
+            **self._pickup_state())
+
+    def _pickup_state(self):
+        if self.pickup is None:
+            return {}
+        horizontal = np.linalg.norm(self.position[:2] - self.pickup)
+        if self.camera_ok and self.height() > 0.3 and horizontal < 0.8 * self.height():
+            self._pickup_sightings += 1
+            self._pickup_last = self.time
+            self._pickup_sighting = PickupSighting(self.time, box=self.box is not None)
+            if self.box is not None and self.height() < 2.5:
+                self._pickup_landed_down = self.pad[2] + self.px4_down_error
+        target = None
+        if self._pickup_sightings:
+            estimate = self.pickup + self._rng.normal(0.0, 0.01, 2)
+            target = TargetInfo(
+                valid=self._pickup_sightings >= 5, north=estimate[0], east=estimate[1],
+                last_detection=self._pickup_last, received=self.time,
+                landed_down=self._pickup_landed_down)
+        return {'pickup_target': target, 'pickup_sighting': self._pickup_sighting,
+                'gripper': self.gripper, 'disarm_reason': self.disarm_reason}
 
     def apply(self, output, dt=0.05):
         for command in output.commands:
@@ -86,8 +141,17 @@ class SimVehicle:
                 self.nav_state = NAV_STATE_AUTO_LAND
             elif command == Command.RTL and self.armed:
                 self.nav_state = NAV_STATE_AUTO_RTL
+            elif command == Command.ARM and self.accept_arm:
+                self.armed = self.armed or self.nav_state == NAV_STATE_OFFBOARD
+            elif command in (Command.GRIP, Command.RELEASE) and self.gripper_ok:
+                closed = command == Command.GRIP
+                self._pending_gripper = (self.time + 0.5, closed)
         if output.setpoint is not None:
             self.setpoint = output.setpoint.position - [0.0, 0.0, self.px4_down_error]
+
+        if self._pending_gripper is not None and self.time >= self._pending_gripper[0]:
+            self._move_claw(self._pending_gripper[1])
+            self._pending_gripper = None
 
         if self.armed:
             if self.nav_state == NAV_STATE_OFFBOARD and self.setpoint is not None:
@@ -103,6 +167,19 @@ class SimVehicle:
         self.max_height = max(self.max_height, self.height())
         self.time += dt
 
+    def _move_claw(self, closed):
+        self.gripper = GRIPPER_CLOSED if closed else GRIPPER_OPEN
+        if closed:
+            self.claw_at_grip = self.claw()
+            on_ground = self.height() < 0.01
+            if (self.box is not None and on_ground and self.box_sticks
+                    and np.linalg.norm(self.claw() - self.box) <= self.grip_tolerance):
+                self.box = None
+                self.carrying = True
+        elif self.carrying:
+            self.carrying = False
+            self.box = self.claw().copy()  # Dropped wherever the claw is
+
     def _fly_to(self, goal, dt):
         step = (goal - self.position) * min(1.0, dt / 0.5)
         limit = 5.0 * dt
@@ -115,3 +192,4 @@ class SimVehicle:
         self.position[2] = min(self.pad[2], self.position[2] + 0.7 * dt)
         if self.position[2] >= self.pad[2]:
             self.armed = False
+            self.disarm_reason = DISARM_REASON_AUTO_LAND

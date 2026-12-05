@@ -10,5 +10,10 @@ int32 num_edges
 float64 outer_radius_px
 # Radius of the center dot divided by the focal length (both in pixels), so the dot's
 # distance is its real radius / dot_radius. 0 if the dot couldn't be told apart from the rings.
+# For the pickup box: sqrt(length x width) / 2 of its top, over the focal length.
 float64 dot_radius
 float64 confidence
+
+# Height of the detected point above the ground the target stands on (m): 0 for the
+# bullseye and the GCP's center, the box's height when it's the middle of the box's top.
+float64 height_above_ground

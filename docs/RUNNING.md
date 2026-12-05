@@ -4,10 +4,10 @@ How to start the nodes on the Pi, what a normal flight looks like in the logs, a
 
 ## One-time setup
 
-1. **Workspace:** overlay `~/camera_ws` (for `camera_ros`), and have `px4_msgs` pinned to PX4 v1.17 in the workspace or an underlay. Build:
+1. **Workspace:** overlay `~/camera_ws` (for `camera_ros`), and have `px4_msgs` pinned to PX4 v1.17 in the workspace or an underlay. For the gripper, `sudo apt install python3-serial`. Build:
 
    ```bash
-   colcon build --packages-select interfaces perception bringup estimation mission
+   colcon build --packages-select interfaces perception bringup estimation mission gripper
    ```
 
 2. **`src/bringup/config/flight.yaml`:** fill in the tape-measure values and the day's target. Write decimals (`0.2`, not `0`).
@@ -17,6 +17,7 @@ How to start the nodes on the Pi, what a normal flight looks like in the logs, a
    | `reference_height` | IMU height above the ground, drone on the pad (m) |
    | `camera_offset` | Camera lens from the IMU: forward, right, down (m) |
    | `dot_radius` | Radius of the target's red center dot (m). 10% off makes the handover height about 10% off |
+| `camera_rotation` | Already set: corrects a 1.2° forward, 1.3° right camera tilt fitted from flight data. Refit it after changing the camera mount, the calibration or PX4's level calibration |
    | `target_lat`, `target_lon` | Target coordinate (degrees). Here or on the launch command; the mission refuses to run without them |
 
 3. **PX4 parameters (QGroundControl → Parameters):**
@@ -88,6 +89,7 @@ ros2 bag record -o ~/bags/flight_$(date +%Y%m%d_%H%M%S) \
   /fmu/out/vehicle_gps_position
 ```
 
+- **Pickup flights:** also record `/pickup_detection /pickup_estimate /gripper/state`.
 - **Before arming,** wait for `All requested topics are subscribed`. If it never appears, some topics aren't being recorded: check that this terminal sourced the workspace and that the bridge and flight stack are running.
 - **After landing,** stop with a single Ctrl-C and wait for the prompt before cutting power, or the bag may be left incomplete.
 - **Space:** about 0.5–0.9 GB per minute, nearly all camera images. Check with `df -h ~`, and leave out `/camera/image_raw/compressed` if it's short.
@@ -140,6 +142,86 @@ Other nodes, in order:
 | `Sightings kept disagreeing with the estimate` | estimator | Possible false detections: check the bag |
 | `Center dot puts the ground N m below the pad: ignoring it` | estimator | Check `dot_radius`. If it's right, the target is over 2 m above or below the pad, or PX4's height drifted: raise `max_ground_difference` |
 
+## Pickup
+
+Given a pickup coordinate, the drone first picks up the box from its GCP, then lands on the target and lets go of it. Without one, nothing about the landing changes.
+
+**How the GCP is found:** black and white are both colorless, so the GCP is a colorless square on the grass, and its four corners give the center. Like the bullseye, there's assumed to be one GCP in the flying area. It's reported with or without the box on it, which is how VERIFY sees that the box is gone.
+
+### Setup
+
+1. **Pico:** runs MicroPython with `tools/pico/main.py` as its `main.py` (servo on GP0). It takes one number `z` per line and turns the servo to asin(z / 70), 0–90°; see `gripper/protocol.py`. Set `open_z` and `grip_z` under `gripper` in `flight.yaml`, then test from the Pi with `ros2 run gripper gripper --ros-args --params-file <flight.yaml>` and `ros2 service call /gripper/release std_srvs/srv/Trigger` (then `/gripper/grip`). On a Mac the Pico shows up as `/dev/cu.usbmodem…`, on the Pi as `/dev/ttyACM0`.
+   - **When the Pico restarts, the servo goes to 0°** (z = 0): at power-up, after a power dip, or after a soft reset. Make 0° the closed position, or a restart in flight drops the box. Power the servo from a 5 V supply of its own (shared ground with the Pico), so its current spikes can't reset the Pico.
+   - **To read or change the code on the Pico,** stop its program with Ctrl-C (`mpremote` does this too). The claw doesn't move. Restarting it with Ctrl-D moves the servo to 0°.
+2. **Fixed port name:** the Pico can come up as `/dev/ttyACM0` or `ACM1`. Add a udev rule, then set `port: /dev/pico` under `gripper` in `flight.yaml`:
+
+   ```bash
+   echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", SYMLINK+="pico"' | sudo tee /etc/udev/rules.d/99-pico.rules
+   ```
+
+   ```bash
+   sudo udevadm control --reload-rules && sudo udevadm trigger
+   ```
+
+3. **`flight.yaml`, measured:**
+
+   | Parameter | Section | Value |
+   |---|---|---|
+   | `gripper_offset` | `mission` | Claw's center from the IMU: forward, right (m). The mission puts the claw, not the IMU, over the box and the target |
+   | `gcp_side` | `pickup_detector` | The GCP's side (m): 0.6 for the numbered GCPs. The black number on it is fine |
+   | `box_length`, `box_width`, `box_height` | `pickup_detector` | The box (m). The pickup estimator takes the box's size from here |
+   | `ignore_regions` | `pickup_detector` | Where the landing legs are in the image (pixels). Their red stripes look like the box. Recheck after mounting the claw, and add it if it shows |
+   | `pickup_land_height` | `mission` | Below this the drone stops steering and PX4 lands. The box must still be in view: see below |
+
+4. **`pickup_land_height`:** the box drops off the top of the image once the camera is (claw-to-camera distance + half the box length) ÷ 0.65 above the box's top. With the claw at the IMU, that's (0.215 + 0.035) ÷ 0.65 = 0.38 m above the box, 0.48 m above the ground. Landed, the camera is about 0.15 m up, so that's 0.33 m above the landed height. The default 0.4 m leaves a little margin. If the claw sits farther from the camera, raise it.
+
+### Launching and testing
+
+Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them under `mission` in `flight.yaml`). The pickup detector, a second estimator (`pickup_estimator`) and the gripper node start too. `pickup_end` sets how far the pickup goes; `end` then applies to the target as before.
+
+| `pickup_end` | Flight | When `end` matters |
+|---|---|---|
+| `transit` | Fly to the box at 6 m, hover 10 s, land there | |
+| `align` | Hold over the box at 6 m for 10 s, land | |
+| `descend` | Descend over the box to 1.5 m, hold 10 s, land | |
+| `land` | Land on the box with the claw open | |
+| `grip` | Land on the box and close the claw | |
+| `deliver` (default) | All of it, then on to the target | Yes |
+
+### A normal pickup flight
+
+| State | Drone | Log lines to expect |
+|---|---|---|
+| TAKEOFF, TRANSIT | Climbs to 6 m and flies to the box, opening the claw on the way | `Asking the gripper to release`, `Gripper: claw open` |
+| ACQUIRE, ALIGN | Finds the GCP, puts the claw over it. Won't descend until the claw has opened | Pickup estimator: `Estimate valid` |
+| DESCEND | Below about 2.5 m follows the box itself; the height comes from its size | Pickup estimator: `Measuring height from the box` |
+| LAND | At 0.4 m, once the claw is within 5 cm of the box (or after 5 s), PX4 lands and disarms | `Still N m off the box after 5 s: landing anyway` if it never got that close |
+| GRIP | Closes the claw | `LAND -> GRIP: landed on the box and disarmed`, `Gripper: claw closed` |
+| REARM | Switches to offboard and arms itself | `Sent offboard command`, `Sent arm command`, `Armed in offboard: climbing` |
+| VERIFY | Climbs to 2 m and looks at the GCP for 3 s | `Box picked up: the GCP is empty in N of M frames`. If the box is still there in at least half: lands and tries once more |
+| TAKEOFF … LAND | The usual landing on the target, at 12 m | |
+| RELEASE | Opens the claw | `LAND -> RELEASE`, `RELEASE -> DONE: box released` |
+
+**The mission only closes the claw or arms again after PX4 has landed and disarmed by itself.** If the pilot disarms or kills the drone, or switches modes while it re-arms, the mission stops for good. An `/mission/abort` on the ground just stops it.
+
+### Messages that need action
+
+| Message | Fix |
+|---|---|
+| `Gripper service /gripper/grip not available` | Start the gripper node; check `ros2 node list` |
+| `Pico not answering yet` (gripper) | Check the USB cable and `port`; `ls /dev/ttyACM*` |
+| `The Pico's program has stopped` (gripper) | A stray Ctrl-C ended it. Restart it (unplug and plug in, or Ctrl-D in a serial terminal); the claw moves to 0° |
+| `ValueError: Set open_z and grip_z` (gripper) | Fill them in under `gripper` in `flight.yaml` |
+| `ALIGN -> ABORT: the claw did not open` | The gripper didn't confirm in 10 s: test it with `ros2 service call` |
+| `GRIP -> DONE: the claw did not close` | Same; the drone stays on the box |
+| `REARM -> DONE: PX4 would not switch to offboard and arm` | Read the reason in QGroundControl; the drone stays on the box |
+| `The box is still on the GCP …` | Check `gripper_offset` and the claw's reach. After one retry, the drone goes on to the target anyway and still opens the claw there |
+| `Saw the GCP in only N frames: could not check for the box` | Goes on to the target. Check the camera's view of the GCP from 2 m |
+
+### On the desk
+
+`ros2 run perception detect_pickup <photo> [output prefix]` finds the GCP and the box in a photo, and writes the masks and an overlay with every GCP outline found. It assumes the flight camera's lens, so photos from other cameras give rough positions.
+
 ## Logs
 
 | Where | What |
@@ -182,4 +264,5 @@ The Mac has no `camera_ros` and no `px4_msgs`, so the full stack doesn't run the
 |---|---|
 | Build (the flags are needed once per fresh `build/`) | `colcon build --cmake-args -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-dead_strip_dylibs -DCMAKE_EXE_LINKER_FLAGS=-Wl,-dead_strip_dylibs -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` |
 | Detector on a photo | `ros2 run perception detect_image <image> [output prefix]` |
-| Python tests, one package at a time | `cd src/mission && PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest test` (same for `src/estimation`) |
+| Python tests, one package at a time | `cd src/mission && PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest test` (same for `src/estimation` and `src/gripper`) |
+| Pickup detector tests (rendered camera images) | Build with `-DBUILD_TESTING=ON`, then `./build/perception/test_pickup_detector` |
