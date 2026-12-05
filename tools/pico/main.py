@@ -6,9 +6,10 @@ servo.freq(50)
 
 # z is the gap between the claw's jaws, in mm: 0 is fully closed, MAX_GAP_MM fully open.
 # The servo settings at the two ends (duty_u16 at 50 Hz: 3277 is a 1.0 ms pulse), found with
-# tools/pico/calibrate_servo.py on the assembled claw: the jaws just touch at DUTY_CLOSED,
-# and are MAX_GAP_MM apart at DUTY_OPEN.
-DUTY_CLOSED = 6977
+# tools/pico/calibrate_servo.py on the assembled claw: at DUTY_CLOSED the jaws are closed
+# without the servo straining (they first touch at 6977), and at DUTY_OPEN they're
+# MAX_GAP_MM apart.
+DUTY_CLOSED = 6727
 DUTY_OPEN = 3277
 MAX_GAP_MM = 70.68
 
