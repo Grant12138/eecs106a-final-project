@@ -1,6 +1,8 @@
+#include <atomic>
 #include <exception>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include <cv_bridge/cv_bridge.hpp>
 #include <interfaces/msg/target_detection.hpp>
@@ -9,6 +11,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/string.hpp>
 
 #include <perception/bullseye_detector.hpp>
 
@@ -35,6 +38,14 @@ public:
     config_.max_dot_ratio_error = declare_parameter("max_dot_ratio_error", config_.max_dot_ratio_error);
     config_.max_dot_size_change = declare_parameter("max_dot_size_change", config_.max_dot_size_change);
     max_dot_age_ = declare_parameter("max_dot_age", max_dot_age_);
+
+    // Run only during this leg of the mission (deliver by default), as the mission
+    // announces on mission/leg: on the other leg, frames are skipped. Until the mission says
+    // which leg it's on (or without a mission), it always runs. Empty: always run.
+    leg_ = declare_parameter("leg", std::string("deliver"));
+    leg_sub_ = create_subscription<std_msgs::msg::String>(
+      "mission/leg", rclcpp::QoS(1).reliable().transient_local(),
+      [this](const std_msgs::msg::String::ConstSharedPtr & msg) {on_leg(msg->data);});
 
     const auto newest_only = rclcpp::SensorDataQoS().keep_last(1);
     detection_pub_ = create_publisher<TargetDetection>("target_detection", 10);
@@ -75,8 +86,21 @@ private:
     RCLCPP_INFO(get_logger(), "Using calibration for %ux%u", calibrated_width_, calibrated_height_);
   }
 
+  void on_leg(const std::string & leg)
+  {
+    const bool active = leg_.empty() || leg == leg_;
+    if (active == active_.exchange(active)) {return;}
+    if (active) {
+      RCLCPP_INFO(get_logger(), "Mission on the %s leg: detecting", leg.c_str());
+    } else {
+      RCLCPP_INFO(
+        get_logger(), "Mission on the %s leg: idle until the %s leg", leg.c_str(), leg_.c_str());
+    }
+  }
+
   void on_image(const Image::ConstSharedPtr & msg)
   {
+    if (!active_) {return;}  // Not this detector's leg: no CPU spent, nothing published
     TargetDetection output;
     output.header = msg->header;
     output.detected = false;
@@ -140,10 +164,13 @@ private:
   double max_dot_age_ = 0.3;   // s
   std::optional<Dot> last_dot_;
   rclcpp::Time last_dot_time_{0, 0, RCL_ROS_TIME};
+  std::string leg_;
+  std::atomic<bool> active_{true};  // Set from mission/leg; read from the image callback
 
   rclcpp::Publisher<TargetDetection>::SharedPtr detection_pub_;
   rclcpp::Subscription<CameraInfo>::SharedPtr camera_info_sub_;
   rclcpp::Subscription<Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr leg_sub_;
 };
 }  // namespace perception
 

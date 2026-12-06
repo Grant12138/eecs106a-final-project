@@ -88,6 +88,7 @@ class MissionNode(Node):
         self._gripper = None        # Last position the gripper node confirmed
         self._gripper_call = None   # The service call in flight, if any
         self._last_state = None
+        self._last_leg = None
 
         self._offboard_pub = self.create_publisher(
             OffboardControlMode, '/fmu/in/offboard_control_mode', 10)
@@ -97,6 +98,10 @@ class MissionNode(Node):
         # Latched, so a monitor that starts late still sees the current state
         self._state_pub = self.create_publisher(
             String, '~/state', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        # Latched too: each detector only runs during its own leg, so the pickup and bullseye
+        # detectors don't both take CPU (perception's target_detector and pickup_detector)
+        self._leg_pub = self.create_publisher(
+            String, '~/leg', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
         # PX4 publishes best effort, so these subscriptions must be best effort too
         self.create_subscription(
@@ -218,6 +223,9 @@ class MissionNode(Node):
         if self._mission.state != self._last_state:
             self._last_state = self._mission.state
             self._state_pub.publish(String(data=self._mission.state.value))
+        if self._mission.leg != self._last_leg:
+            self._last_leg = self._mission.leg
+            self._leg_pub.publish(String(data=self._mission.leg))
 
         timestamp = int(now * 1e6)
         if output.setpoint is not None:

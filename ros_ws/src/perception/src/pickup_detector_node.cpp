@@ -1,8 +1,10 @@
+#include <atomic>
 #include <cstdint>
 #include <exception>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <cv_bridge/cv_bridge.hpp>
@@ -12,6 +14,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/string.hpp>
 
 #include <perception/pickup_detector.hpp>
 
@@ -69,6 +72,14 @@ public:
     }
     max_box_age_ = declare_parameter("max_box_age", max_box_age_);
 
+    // Run only during this leg of the mission (pickup by default), as the mission
+    // announces on mission/leg: on the other leg, frames are skipped. Until the mission says
+    // which leg it's on (or without a mission), it always runs. Empty: always run.
+    leg_ = declare_parameter("leg", std::string("pickup"));
+    leg_sub_ = create_subscription<std_msgs::msg::String>(
+      "mission/leg", rclcpp::QoS(1).reliable().transient_local(),
+      [this](const std_msgs::msg::String::ConstSharedPtr & msg) {on_leg(msg->data);});
+
     const auto newest_only = rclcpp::SensorDataQoS().keep_last(1);
     detection_pub_ = create_publisher<TargetDetection>("pickup_detection", 10);
     camera_info_sub_ = create_subscription<CameraInfo>(
@@ -104,8 +115,21 @@ private:
     RCLCPP_INFO(get_logger(), "Using calibration for %ux%u", calibrated_width_, calibrated_height_);
   }
 
+  void on_leg(const std::string & leg)
+  {
+    const bool active = leg_.empty() || leg == leg_;
+    if (active == active_.exchange(active)) {return;}
+    if (active) {
+      RCLCPP_INFO(get_logger(), "Mission on the %s leg: detecting", leg.c_str());
+    } else {
+      RCLCPP_INFO(
+        get_logger(), "Mission on the %s leg: idle until the %s leg", leg.c_str(), leg_.c_str());
+    }
+  }
+
   void on_image(const Image::ConstSharedPtr & msg)
   {
+    if (!active_) {return;}  // Not this detector's leg: no CPU spent, nothing published
     TargetDetection output;
     output.header = msg->header;
     output.detected = false;
@@ -170,10 +194,13 @@ private:
   double max_box_age_ = 0.3;   // s
   std::optional<Box> last_box_;
   rclcpp::Time last_box_time_{0, 0, RCL_ROS_TIME};
+  std::string leg_;
+  std::atomic<bool> active_{true};  // Set from mission/leg; read from the image callback
 
   rclcpp::Publisher<TargetDetection>::SharedPtr detection_pub_;
   rclcpp::Subscription<CameraInfo>::SharedPtr camera_info_sub_;
   rclcpp::Subscription<Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr leg_sub_;
 };
 }  // namespace perception
 

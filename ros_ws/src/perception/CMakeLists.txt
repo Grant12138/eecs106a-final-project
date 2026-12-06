@@ -12,6 +12,7 @@ find_package(interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs calib3d)
 
 add_library(bullseye_detector STATIC
@@ -48,6 +49,7 @@ target_link_libraries(target_detector_component PRIVATE
   rclcpp_components::component
   ${interfaces_TARGETS}
   ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
 )
 rclcpp_components_register_node(target_detector_component
   PLUGIN "perception::TargetDetectorNode"
@@ -91,6 +93,7 @@ target_link_libraries(pickup_detector_component PRIVATE
   rclcpp_components::component
   ${interfaces_TARGETS}
   ${sensor_msgs_TARGETS}
+  ${std_msgs_TARGETS}
 )
 rclcpp_components_register_node(pickup_detector_component
   PLUGIN "perception::PickupDetectorNode"

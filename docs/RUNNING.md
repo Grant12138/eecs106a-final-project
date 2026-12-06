@@ -86,10 +86,10 @@ ros2 bag record -o ~/bags/flight_$(date +%Y%m%d_%H%M%S) \
   /fmu/in/trajectory_setpoint \
   /fmu/out/vehicle_attitude /fmu/out/vehicle_local_position_v1 \
   /fmu/out/vehicle_status_v1 /fmu/out/vehicle_land_detected \
-  /fmu/out/vehicle_gps_position
+  /fmu/out/vehicle_gps_position /pickup_detection /pickup_estimate /gripper/state
 ```
 
-- **Pickup flights:** also record `/pickup_detection /pickup_estimate /gripper/state`.
+- **Pickup flights:** also record `/pickup_detection /pickup_estimate /gripper/state /mission/leg`.
 - **Before arming,** wait for `All requested topics are subscribed`. If it never appears, some topics aren't being recorded: check that this terminal sourced the workspace and that the bridge and flight stack are running.
 - **After landing,** stop with a single Ctrl-C and wait for the prompt before cutting power, or the bag may be left incomplete.
 - **Space:** about 0.5–0.9 GB per minute, nearly all camera images. Check with `df -h ~`, and leave out `/camera/image_raw/compressed` if it's short.
@@ -193,14 +193,14 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 
 | State | Drone | Log lines to expect |
 |---|---|---|
-| TAKEOFF, TRANSIT | Climbs to 6 m and flies to the box, opening the claw on the way | `Asking the gripper to release`, `Gripper: claw open` |
+| TAKEOFF, TRANSIT | Climbs to 6 m and flies to the box, opening the claw on the way. Only the pickup detector runs until VERIFY is done | `Asking the gripper to release`, `Gripper: claw open`; `target_detector`: `Mission on the pickup leg: idle until the deliver leg` |
 | ACQUIRE, ALIGN | Finds the GCP, puts the claw over it. Won't descend until the claw has opened | Pickup estimator: `Estimate valid` |
 | DESCEND | Below about 2.5 m follows the box itself; the height comes from its size. Once the box is in view, turns at 15°/s so the jaws close across its short side, whichever way is shorter (at most 90°) | Pickup estimator: `Measuring height from the box`, `The box points N deg from north` |
 | LAND | At 0.4 m, once the claw is within 5 cm of the box and within 5° of square to it (or after 5 s), PX4 lands and disarms | `Still N m and M deg off the box after 5 s: landing anyway` if it never got that close |
 | GRIP | Closes the claw | `LAND -> GRIP: landed on the box and disarmed`, `Gripper: claw closed` |
 | REARM | Switches to offboard and arms itself | `Sent offboard command`, `Sent arm command`, `Armed in offboard: climbing` |
 | VERIFY | Climbs to 2 m and looks at the GCP for 3 s | `Box picked up: the GCP is empty in N of M frames`. If the box is still there in at least half: lands and tries once more |
-| TAKEOFF … LAND | The usual landing on the target, at 12 m | |
+| TAKEOFF … LAND | The usual landing on the target, at 12 m. The bullseye detector takes over from the pickup detector | `target_detector`: `Mission on the deliver leg: detecting`; `pickup_detector`: `… idle until the pickup leg` |
 | RELEASE | Opens the claw | `LAND -> RELEASE`, `RELEASE -> DONE: box released` |
 
 **The mission only closes the claw or arms again after PX4 has landed and disarmed by itself.** If the pilot disarms or kills the drone, or switches modes while it re-arms, the mission stops for good. An `/mission/abort` on the ground just stops it.
@@ -267,3 +267,10 @@ The Mac has no `camera_ros` and no `px4_msgs`, so the full stack doesn't run the
 | Detector on a photo | `ros2 run perception detect_image <image> [output prefix]` |
 | Python tests, one package at a time | `cd src/mission && PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest test` (same for `src/estimation` and `src/gripper`) |
 | Pickup detector tests (rendered camera images) | Build with `-DBUILD_TESTING=ON`, then `./build/perception/test_pickup_detector` |
+
+## Miscellaneous
+
+```bash
+rsync -avP --append-verify --timeout=60 \
+    -e "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3" uavs@rpi0.local://home/uavs/bags/<bag file name> ~/Desktop/eecs106a-final-project/bags
+```

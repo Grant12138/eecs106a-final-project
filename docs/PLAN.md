@@ -31,15 +31,16 @@ Deferred until landing works: autonomous search over an area, human tracking.
 | Node | Does | Subscribes | Publishes |
 |---|---|---|---|
 | `camera` | `camera::CameraNode` from the `camera_ros` package (standalone executable: `camera_node`). Drives the camera through libcamera; stamps each image with its capture time | | `/camera/image_raw`, `/camera/camera_info`, per-frame camera settings on `/diagnostics` |
-| `target_detector` | Runs the CV on the newest frame (queue depth 1); keeps the image stamp | `/camera/image_raw` | `TargetDetection` every frame (with a `detected` flag), throttled debug image |
+| `target_detector` | Runs the CV on the newest frame (queue depth 1); keeps the image stamp. On a pickup flight, idles during the pickup leg | `/camera/image_raw`, `/mission/leg` | `TargetDetection` every frame (with a `detected` flag), throttled debug image |
 | `target_estimator` | Ray → ground point in local NED; filters over time | `TargetDetection`, `VehicleAttitude`, `VehicleLocalPosition` | `TargetEstimate` |
-| `mission` | Offboard state machine and safety checks | `TargetEstimate`, `VehicleLocalPosition`, `VehicleStatus` | `OffboardControlMode`, `TrajectorySetpoint`, `VehicleCommand` |
-| `pickup_detector` | Pickup only. Finds the GCP (one in the flying area): a colorless square on the grass with a black/white X inside (center where the diagonals cross), then the red box top itself up close | `/camera/image_raw` | `TargetDetection` on `pickup_detection`, with `height_above_ground` set for the box, and which way its long side points |
+| `mission` | Offboard state machine and safety checks | `TargetEstimate`, `VehicleLocalPosition`, `VehicleStatus` | `OffboardControlMode`, `TrajectorySetpoint`, `VehicleCommand`, `/mission/state`, `/mission/leg` (`pickup` or `deliver`, latched) |
+| `pickup_detector` | Pickup only. Finds the GCP (one in the flying area): a colorless square on the grass with a black/white X inside (center where the diagonals cross), then the red box top itself up close. Idles once the mission is on the delivery leg | `/camera/image_raw`, `/mission/leg` | `TargetDetection` on `pickup_detection`, with `height_above_ground` set for the box, and which way its long side points |
 | `pickup_estimator` | Pickup only. A second `target_estimator`: the box's size gives the height, like the dot, and it reports which way the box points (`box_yaw`) | `pickup_detection`, PX4 | `TargetEstimate` on `pickup_estimate` |
 | `gripper` | Pickup only. Opens and closes the claw through its Pico over USB serial | | Services `/gripper/grip`, `/gripper/release` |
 | `MicroXRCEAgent` | Bridges ROS 2 ↔ PX4 over serial (TELEM2, 921600 baud) | | |
 
 - `camera` and `target_detector` are C++ components in one `component_container_mt` with intra-process communication, so frames are handed over by pointer, never serialized.
+- Only one detector works at a time. Each skips frames while `/mission/leg` names the other leg (its `leg` parameter: `deliver` for `target_detector`, `pickup` for `pickup_detector`; empty to always run). Before the mission publishes a leg, or without a mission, both run. Running both cost the Pi too much: on 12/5 the bullseye detector fell from 23 Hz to 12 Hz.
 - The estimator and mission are separate Python processes: their messages are small, and the mission keeps running if perception crashes.
 - `TargetDetection` carries the undistorted center as a ray `(x, y)` (meaning `[x, y, 1]`), so the estimator starts from the ray.
 - PX4 topics need best-effort QoS on the ROS side. PX4 v1.17 suffixes topics of versioned messages: `/fmu/out/vehicle_status_v1`, `/fmu/out/vehicle_local_position_v1` (`vehicle_attitude` has no suffix). Copy names from `ros2 topic list`.

@@ -222,7 +222,7 @@ def test_pilot_disarming_during_the_landing_never_grips_or_arms_again():
     sim.armed = True
     run(mission, sim, 300, until=lambda: mission.state == State.LAND and sim.height() < 0.3)
     sim.armed = False
-    sim.disarm_reason = 9  # Kill switch
+    sim.disarm_reason = 2  # The pilot's disarm switch
     run(mission, sim, 20)
     assert mission.state == State.DONE
     assert any('not by PX4 after landing' in m for m in mission.messages)
@@ -332,3 +332,37 @@ def test_waits_over_the_box_until_square_then_lands_anyway():
     run(mission, sim, 300, until=lambda: mission.state == State.LAND)
     assert any('deg off the box' in m and 'landing anyway' in m for m in mission.messages)
     assert sim.height() == pytest.approx(0.4, abs=0.1)
+
+
+# The leg decides which detector runs (mission/leg)
+
+def test_reports_the_pickup_leg_until_the_box_is_checked():
+    mission, sim = make()
+    assert mission.leg == 'pickup'  # Before arming, so the bullseye detector idles from the start
+    sim.armed = True
+    legs = []
+    for _ in range(int(300 / DT)):
+        sim.apply(mission.step(sim.state()), DT)
+        if not legs or legs[-1][0] != mission.state.name:
+            legs.append((mission.state.name, mission.leg))
+        if mission.state == State.DONE:
+            break
+    verify = [state for state, _ in legs].index('VERIFY')
+    assert all(leg == 'pickup' for _, leg in legs[:verify + 1])
+    assert all(leg == 'deliver' for _, leg in legs[verify + 1:])
+    assert [state for state, _ in legs][verify + 1] == 'TAKEOFF'
+
+
+def test_a_retry_stays_on_the_pickup_leg():
+    mission, sim = make()
+    sim.box_sticks = False
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.ALIGN and
+        'GRIP' in states_visited(mission))
+    assert mission.leg == 'pickup'
+
+
+def test_without_a_pickup_it_is_only_ever_on_the_delivery_leg():
+    lat, lon = reproject(*TARGET_COORDINATE, *REF_LATLON)
+    mission = Mission(MissionConfig(), lat, lon)
+    assert mission.leg == 'deliver'

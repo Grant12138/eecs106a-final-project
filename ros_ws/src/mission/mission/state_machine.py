@@ -37,8 +37,11 @@ NAV_STATE_AUTO_RTL = 5
 NAV_STATE_OFFBOARD = 14
 NAV_STATE_AUTO_LAND = 18
 GPS_FIX_RTK_FIXED = 6
-# VehicleStatus.latest_disarming_reason when PX4 disarmed by itself after landing
-DISARM_REASON_AUTO_LAND = 7
+# VehicleStatus.latest_disarming_reason when PX4 disarmed by itself after landing. Our
+# firmware sends 6, though the px4_msgs on the Pi calls 6 SAFETY_BUTTON and 7
+# AUTO_DISARM_LAND: its numbering doesn't match the firmware's. Every PX4 landing in the
+# 12/5 bags reported 6; the pilot's disarm switch reported 2.
+DISARM_REASON_AUTO_LAND = 6
 
 # Gripper positions, as last confirmed by the gripper node
 GRIPPER_OPEN = 'open'
@@ -276,6 +279,11 @@ class Mission:
             return False, f'Nothing to abort ({self.state.value})'
         self._abort_requested = True
         return True, 'Aborting'
+
+    @property
+    def leg(self) -> str:
+        """Which leg is being flown: 'pickup' (to the box, through VERIFY) or 'deliver'."""
+        return self._leg
 
     @property
     def has_pickup(self) -> bool:
