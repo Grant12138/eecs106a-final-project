@@ -256,7 +256,7 @@ def test_target_lost_near_the_ground_lands():
     sim.camera_ok = False
     lost_at = sim.time
     run(mission, sim, 5, until=lambda: mission.state == State.LAND)
-    assert sim.time - lost_at < 0.7
+    assert sim.time - lost_at < mission.config.commit_lost_timeout + 0.2
     run(mission, sim, 60, until=lambda: mission.state == State.DONE)
     assert states_visited(mission)[-3:] == ['DESCEND', 'LAND', 'DONE']
 
@@ -345,3 +345,19 @@ def test_test_flight_endings(end, hold_height, hold_near):
     assert np.linalg.norm(sim.position[:2] - np.array(hold_near)) < 0.5
     run(mission, sim, 60, until=lambda: mission.state == State.DONE)
     assert states_visited(mission)[-3:] == ['HOLD', 'LAND', 'DONE']
+
+
+@pytest.mark.parametrize('transit_decel, slow', [(1.0, True), (0.0, False)])
+def test_slows_down_before_reaching_the_coordinate(transit_decel, slow):
+    mission, sim = make(transit_decel=transit_decel)
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.TRANSIT)
+    before = sim.position.copy()
+    while mission.state == State.TRANSIT:
+        before = sim.position.copy()
+        sim.apply(mission.step(sim.state()), DT)
+    speed = np.linalg.norm(sim.position[:2] - before[:2]) / DT
+    # Arriving slowly keeps the drone from tilting hard as it stops, which swings the view
+    assert (speed < 1.0) == slow
+    run(mission, sim, 300, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission)[-2:] == ['LAND', 'DONE']

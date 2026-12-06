@@ -103,7 +103,7 @@ Each state change is logged as `OLD -> NEW: reason` and published on `/mission/s
 | PREFLIGHT | On the pad | `Not ready: <reason>` until ready, then `Ready: arm to start the mission` |
 | ARMED | Armed on the pad for 5 s | `Taking off in 5 s` … `Taking off in 1 s` |
 | TAKEOFF | Switches to offboard, climbs to 12 m at 1.5 m/s | `Sent offboard command to PX4`, `In offboard: climbing` |
-| TRANSIT | Flies to the target coordinate at 3 m/s | |
+| TRANSIT | Flies to the target coordinate at 3 m/s, slowing down over the last 4–5 m | |
 | ACQUIRE | Hovers until the target estimate is valid (up to 20 s) | Estimator: `Estimate valid: (N, E) +- σ m` |
 | ALIGN | Moves over the estimate at 1 m/s until within 0.3 m | |
 | DESCEND | Descends at 1 m/s, 0.5 m/s below 4 m, following the estimate. Below about 3.5 m the height comes from the center dot | Estimator: `Measuring height from the center dot: ...`. If over 1 m off: `holding height to re-align` |
@@ -122,7 +122,7 @@ Other nodes, in order:
 | Pilot, in flight | Switch flight mode | OVERRIDDEN: the mission sends nothing more. Restart the launch to fly again |
 | Operator | `ros2 service call /mission/abort std_srvs/srv/Trigger` | Before takeoff: mission stops. In flight: PX4 returns to launch |
 | Mission | Target not found in 20 s, or lost for 2 s above 2 m | ABORT: climbs to 12 m, retries once, then returns to launch |
-| Mission | Target lost for 0.5 s below 2 m (`end:=land`) | LAND: PX4 lands in place |
+| Mission | Target lost for 1 s below 2 m (`end:=land`) | LAND: PX4 lands in place |
 | PX4 | Failsafe, or offboard setpoints stop for 1 s | PX4's own failsafe action; the mission stops |
 
 ## Messages that need action

@@ -366,3 +366,25 @@ def test_without_a_pickup_it_is_only_ever_on_the_delivery_leg():
     lat, lon = reproject(*TARGET_COORDINATE, *REF_LATLON)
     mission = Mission(MissionConfig(), lat, lon)
     assert mission.leg == 'deliver'
+
+
+# The pickup estimator paused for 1.2 s on 12/6 while the GCP was in view
+
+@pytest.mark.parametrize('state', [State.ALIGN, State.DESCEND])
+def test_rides_out_an_estimator_pause(state):
+    mission, sim = make()
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == state)
+    sim.estimates_paused_until = sim.time + 1.5
+    run(mission, sim, 300, until=lambda: mission.state == State.DONE)
+    assert not any('target lost' in m for m in mission.messages)
+    assert states_visited(mission) == FULL_FLIGHT
+
+
+def test_an_estimator_that_stays_silent_still_loses_the_target():
+    mission, sim = make()
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.ALIGN)
+    sim.estimates_paused_until = sim.time + 3.0
+    run(mission, sim, 5)
+    assert any('-> ABORT: target lost' in m for m in mission.messages)

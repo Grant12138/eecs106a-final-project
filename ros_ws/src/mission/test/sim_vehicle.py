@@ -92,6 +92,9 @@ class SimVehicle:
         self._pickup_last = 0.0
         self._pickup_landed_down = None
         self._pickup_sighting = None
+        self.estimates_paused_until = None  # Estimator nodes publish nothing until then
+        self._last_target = None
+        self._last_pickup_target = None
 
     def height(self):
         return self.pad[2] - self.position[2]
@@ -110,12 +113,15 @@ class SimVehicle:
             if self.dot_ok and self.height() < 4.0:
                 self._landed_down = self.pad[2] + self.px4_down_error
         target = None
-        if self._sightings:
+        if self._estimates_paused():
+            target = self._last_target  # The mission keeps the last one it got
+        elif self._sightings:
             estimate = self.target + self.estimate_offset + self._rng.normal(0.0, 0.02, 2)
             target = TargetInfo(
                 valid=self._sightings >= 5, north=estimate[0], east=estimate[1],
                 last_detection=self._last_detection, received=self.time,
                 landed_down=self._landed_down)
+        self._last_target = target
         return VehicleState(
             time=self.time, position=self.position + [0.0, 0.0, self.px4_down_error],
             heading=self.heading,
@@ -135,7 +141,9 @@ class SimVehicle:
             if self.box is not None and self.height() < 2.5:
                 self._pickup_landed_down = self.pad[2] + self.px4_down_error
         target = None
-        if self._pickup_sightings:
+        if self._estimates_paused():
+            target = self._last_pickup_target
+        elif self._pickup_sightings:
             estimate = self.pickup + self._rng.normal(0.0, 0.01, 2)
             box_yaw = None
             if self.box_yaw is not None and self._pickup_landed_down is not None:
@@ -144,8 +152,12 @@ class SimVehicle:
                 valid=self._pickup_sightings >= 5, north=estimate[0], east=estimate[1],
                 last_detection=self._pickup_last, received=self.time,
                 landed_down=self._pickup_landed_down, box_yaw=box_yaw)
+        self._last_pickup_target = target
         return {'pickup_target': target, 'pickup_sighting': self._pickup_sighting,
                 'gripper': self.gripper, 'disarm_reason': self.disarm_reason}
+
+    def _estimates_paused(self):
+        return self.estimates_paused_until is not None and self.time < self.estimates_paused_until
 
     def apply(self, output, dt=0.05):
         for command in output.commands:

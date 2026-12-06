@@ -132,10 +132,10 @@ Error budget at 15 m (every term shrinks as the drone descends):
 |---|---|---|
 | PREFLIGHT | Wait for EKF and RTK fix; convert target lat/lon to local NED using PX4's reference lat/lon; record `D_ground` | Operator start |
 | TAKEOFF | Stream setpoints, switch to Offboard, arm, climb to 12 m | Altitude reached |
-| TRANSIT | Fly to the target coordinate at 12 m | Within 1 m of the coordinate |
+| TRANSIT | Fly to the target coordinate at 12 m, slowing at 1 m/s² over the last few meters (`transit_decel`) so stopping doesn't tilt the target out of view | Within 1 m of the coordinate, with the setpoint there |
 | ACQUIRE | Hover until the estimate is valid | Valid → ALIGN; 20 s timeout → ABORT |
 | ALIGN | Move over the estimate | Horizontal error < 0.3 m |
-| DESCEND | Descend at 1 m/s to 4 m, then 0.5 m/s, tracking the estimate | < 0.8 m by the center dot (2 m by PX4's height without it) → LAND; target lost > 0.5 s below 2 m → LAND; error > 1 m → pause and re-align |
+| DESCEND | Descend at 1 m/s to 4 m, then 0.5 m/s, tracking the estimate | < 0.8 m by the center dot (2 m by PX4's height without it) → LAND; target lost > 1 s below 2 m → LAND (sightings reach the mission 0.3–0.5 s after the image; no estimate at all for 2 s counts as lost too); error > 1 m → pause and re-align |
 | LAND | `VEHICLE_CMD_NAV_LAND`: PX4 lands in place and disarms | Disarmed |
 | ABORT | Target lost > 2 s (above 2 m in DESCEND) or fault: hold, climb to 12 m, retry once; then RTL | |
 

@@ -98,6 +98,10 @@ class MissionConfig:
     max_target_distance: float = 200.0  # Refuse to start if the target is farther (m)
     climb_speed: float = 1.5           # m/s
     transit_speed: float = 3.0         # m/s
+    # Slow down approaching the coordinate at this rate (m/s^2), instead of flying at
+    # transit_speed until there and braking hard. A hard stop tilts the camera far enough
+    # to swing the target out of the detector's reach. 0: full speed until there.
+    transit_decel: float = 1.0
     align_speed: float = 1.0           # m/s
     descent_speed: float = 1.0         # m/s above slow_below_height
     slow_descent_speed: float = 0.5    # m/s below slow_below_height
@@ -110,8 +114,12 @@ class MissionConfig:
     realign_radius: float = 1.0        # Pause the descent beyond this (m)
     acquire_timeout: float = 20.0      # s
     target_lost_timeout: float = 2.0   # No accepted detection for this long (s)
-    commit_lost_timeout: float = 0.5   # Same, below commit_height (s)
-    estimate_timeout: float = 1.0      # No TargetEstimate message for this long (s)
+    # Same, below commit_height (s). Sightings reach the mission about 0.3-0.5 s after
+    # their image is taken on the Pi, so this must leave room for that.
+    commit_lost_timeout: float = 1.0
+    # No TargetEstimate message for this long (s). The estimator node has paused for
+    # about a second while its sightings kept coming (12/6), so ride that out.
+    estimate_timeout: float = 2.0
     max_retries: int = 1
     require_rtk_fix: bool = True
     end: str = 'land'                  # One of ENDINGS
@@ -467,12 +475,22 @@ class Mission:
         return output
 
     def _transit(self, v: VehicleState) -> Output:
+        cfg = self.config
         coordinate = self._leg_coordinate()
+        speed = cfg.transit_speed
+        if cfg.transit_decel > 0.0:
+            # Fast enough to stop at the coordinate at transit_decel, and no slower than a
+            # crawl, so the setpoint doesn't creep for ever over the last centimeters
+            remaining = float(np.linalg.norm(coordinate - self._setpoint[:2]))
+            speed = min(speed, max(math.sqrt(2.0 * cfg.transit_decel * remaining), 0.3))
         output = self._move(
-            goal_xy=coordinate, speed_xy=self.config.transit_speed,
-            goal_height=self._cruise_height(), speed_z=self.config.climb_speed)
+            goal_xy=coordinate, speed_xy=speed,
+            goal_height=self._cruise_height(), speed_z=cfg.climb_speed)
         self._open_claw_for_pickup(output, v)
-        if np.linalg.norm(v.position[:2] - coordinate) < self.config.arrive_radius:
+        # The setpoint must have got there too, or HOLD and ACQUIRE would hold short of the
+        # coordinate while it's still slowing down
+        setpoint_there = np.array_equal(self._setpoint[:2], coordinate)
+        if setpoint_there and np.linalg.norm(v.position[:2] - coordinate) < cfg.arrive_radius:
             self._enter(State.HOLD if self._end() == 'transit' else State.ACQUIRE)
         return output
 
