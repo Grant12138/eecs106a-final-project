@@ -56,6 +56,7 @@ class State(Enum):
     ACQUIRE = 'ACQUIRE'        # Hover until the target estimate is valid
     ALIGN = 'ALIGN'            # Move over the estimate
     DESCEND = 'DESCEND'        # Descend while tracking the estimate
+    FINAL = 'FINAL'            # Over the box: steer down slowly, then hand PX4 the last few cm
     HOLD = 'HOLD'              # Test-flight endings: hover, then land
     LAND = 'LAND'              # PX4 lands in place and disarms
     GRIP = 'GRIP'              # Landed on the box: close the claw
@@ -84,8 +85,8 @@ ENDINGS = ('transit', 'align', 'descend', 'land')
 PICKUP_ENDINGS = ENDINGS + ('grip', 'deliver')
 
 _STREAMING_STATES = (
-    State.TAKEOFF, State.TRANSIT, State.ACQUIRE, State.ALIGN, State.DESCEND, State.HOLD,
-    State.VERIFY, State.ABORT)
+    State.TAKEOFF, State.TRANSIT, State.ACQUIRE, State.ALIGN, State.DESCEND, State.FINAL,
+    State.HOLD, State.VERIFY, State.ABORT)
 
 _PICKUP = 'pickup'
 _DELIVER = 'deliver'
@@ -137,8 +138,15 @@ class MissionConfig:
     # in the camera's view here; see RUNNING.md for working it out.
     pickup_land_height: float = 0.4
     pickup_land_height_without_size: float = 1.5  # Same, if the box hasn't given the height
-    pickup_land_radius: float = 0.05   # Claw within this of the box before handing over (m)
-    pickup_settle_timeout: float = 5.0  # Hand over anyway after waiting this long (s)
+    pickup_land_radius: float = 0.05   # Claw within this of the box before going on (m)
+    pickup_settle_timeout: float = 5.0  # Go on anyway after waiting this long (s)
+    # From pickup_land_height, keep steering in offboard and come down this slowly (m/s),
+    # holding the box's last position once the camera loses it, instead of handing PX4's land
+    # mode that stretch: it drifted 18 cm in the last 0.4 m (12/6). 0: hand over there.
+    pickup_final_speed: float = 0.2
+    # Then hand over to PX4's land mode this high above the landed position (m): it touches
+    # down and disarms by itself, which the claw waits for
+    pickup_handover_height: float = 0.05
     # Claw's position from the reference point (PX4's, the IMU): forward, right (m). The
     # mission puts the claw, not the reference point, over the box and over the target.
     gripper_offset: Tuple[float, float] = (0.0, 0.0)
@@ -275,6 +283,10 @@ class Mission:
         self._rearm_offboard_seen = False
         self._rearm_nav_state = 0
         self._settle_start: Optional[float] = None
+        self._final_box: Optional[np.ndarray] = None      # Box position held for FINAL
+        self._final_landed_down = 0.0
+        self._final_lowest = math.inf                     # Lowest height reached in FINAL
+        self._final_progress_time = 0.0                   # When that last dropped
         self._verify_start: Optional[float] = None
         self._verify_counts = [0, 0]  # Frames since _verify_start: GCP or box, box
         self._last_sighting = -math.inf
@@ -322,6 +334,7 @@ class Mission:
             State.ACQUIRE: self._acquire,
             State.ALIGN: self._align,
             State.DESCEND: self._descend,
+            State.FINAL: self._final,
             State.HOLD: self._hold_state,
             State.LAND: self._land,
             State.GRIP: self._grip,
@@ -575,7 +588,7 @@ class Mission:
             if off and not settling:
                 turned = '' if twist is None else f' and {abs(math.degrees(twist)):.0f} deg'
                 self._log(f'Still {error:.2f} m{turned} off the box after {waited:.0f} s: '
-                          'landing anyway')
+                          'going down anyway')
 
         goal_height = None
         if settling:
@@ -591,8 +604,45 @@ class Mission:
         if end == 'descend' and height <= hold_height + 0.2:
             self._enter(State.HOLD)
         elif end == 'land' and height < land_height and not settling:
-            self._enter(State.LAND)
+            # With the box's height, steer the rest of the way down; without it, the height
+            # isn't known well enough to come that low, so PX4 lands from here
+            if pickup and land_height == cfg.pickup_land_height and cfg.pickup_final_speed > 0.0:
+                self._final_box = target.copy()
+                self._final_landed_down = estimate.landed_down
+                self._final_lowest = height
+                self._final_progress_time = v.time
+                self._enter(State.FINAL, f'claw over the box at {height:.2f} m')
+            else:
+                self._enter(State.LAND)
         return output
+
+    def _final(self, v: VehicleState) -> Output:
+        """
+        Come down slowly over the box in offboard, then hand PX4 the last few centimeters.
+
+        The camera loses the box on the way (see RUNNING.md, pickup_land_height), so the box's
+        position from the start of FINAL is held: a lost target is expected here, not a reason
+        to stop. Hands over at pickup_handover_height above the landed position, or as soon as
+        the drone stops coming down (it's already resting on something).
+        """
+        cfg = self.config
+        height = self._final_landed_down - float(v.position[2])
+        if height < self._final_lowest - 0.02:
+            self._final_lowest = height
+            self._final_progress_time = v.time
+        if height <= cfg.pickup_handover_height:
+            self._enter(State.LAND, f'{height:.2f} m above the landing')
+            return self._land(v)
+        if v.time - self._final_progress_time > 1.0:
+            self._enter(State.LAND, f'stopped coming down at {height:.2f} m')
+            return self._land(v)
+
+        self._turn_to_box(v)
+        # Aim below the handover height, so the setpoint keeps coming down at the final speed
+        goal_height = cfg.pickup_handover_height - 0.2 + self._height(v) - height
+        return self._move(
+            goal_xy=self._aim(self._final_box), speed_xy=cfg.align_speed,
+            goal_height=goal_height, speed_z=cfg.pickup_final_speed)
 
     def _hold_state(self, v: VehicleState) -> Output:
         if v.time - self._state_start > self.config.hold_time:

@@ -139,7 +139,7 @@ Error budget at 15 m (every term shrinks as the drone descends):
 | LAND | `VEHICLE_CMD_NAV_LAND`: PX4 lands in place and disarms | Disarmed |
 | ABORT | Target lost > 2 s (above 2 m in DESCEND) or fault: hold, climb to 12 m, retry once; then RTL | |
 
-With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it), turning so the jaws close across the box's short side (if `gripper_jaw_axis_deg` is set), and handing over at 0.4 m by the box's size once the claw is within 5 cm and 5° of square. Then:
+With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it), turning so the jaws close across the box's short side (if `gripper_jaw_axis_deg` is set), and settling at 0.4 m by the box's size until the claw is within 5 cm and 5° of square. Then FINAL steers down at 0.2 m/s in offboard, holding the box's position once the camera loses it, and hands over to PX4's land mode 5 cm above the landing (or as soon as it stops coming down): on 12/6 land mode drifted 18 cm when given the last 0.4 m. Without the box's height (1.5 m by PX4's height) PX4 lands from there. Then:
 
 | State | Action | Exit |
 |---|---|---|

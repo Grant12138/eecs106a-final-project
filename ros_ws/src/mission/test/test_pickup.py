@@ -21,7 +21,7 @@ TARGET_COORDINATE = (18.5, 4.0)    # Given coordinates are a little off
 PICKUP = (-10.0, 8.0)
 PICKUP_COORDINATE = (-9.0, 7.0)
 FULL_FLIGHT = [
-    'ARMED', 'TAKEOFF', 'TRANSIT', 'ACQUIRE', 'ALIGN', 'DESCEND', 'LAND', 'GRIP', 'REARM',
+    'ARMED', 'TAKEOFF', 'TRANSIT', 'ACQUIRE', 'ALIGN', 'DESCEND', 'FINAL', 'LAND', 'GRIP', 'REARM',
     'VERIFY', 'TAKEOFF', 'TRANSIT', 'ACQUIRE', 'ALIGN', 'DESCEND', 'LAND', 'RELEASE', 'DONE']
 
 
@@ -115,11 +115,14 @@ def test_claw_that_never_opens_aborts():
     assert states_visited(mission)[-2:] == ['RTL', 'DONE']
 
 
-def test_hands_over_low_and_only_once_over_the_box():
+def test_steers_down_over_the_box_and_hands_over_just_above_it():
     mission, sim = make()
     sim.armed = True
-    run(mission, sim, 200, until=lambda: mission.state == State.LAND)
+    run(mission, sim, 200, until=lambda: mission.state == State.FINAL)
     assert sim.height() == pytest.approx(0.4, abs=0.1)
+    assert np.linalg.norm(sim.claw() - PICKUP) < 0.06
+    run(mission, sim, 20, until=lambda: mission.state == State.LAND)
+    assert sim.height() < mission.config.pickup_handover_height + 0.01
     assert np.linalg.norm(sim.claw() - PICKUP) < 0.06
 
 
@@ -162,7 +165,7 @@ def test_drone_that_will_not_arm_again_stays_on_the_box():
     ('transit', ['HOLD', 'LAND', 'DONE']),
     ('align', ['HOLD', 'LAND', 'DONE']),
     ('descend', ['HOLD', 'LAND', 'DONE']),
-    ('land', ['DESCEND', 'LAND', 'DONE']),
+    ('land', ['FINAL', 'LAND', 'DONE']),
     ('grip', ['LAND', 'GRIP', 'DONE']),
 ])
 def test_pickup_test_endings(pickup_end, last_states):
@@ -325,12 +328,12 @@ def test_without_the_jaw_axis_it_keeps_its_heading_and_misses_a_turned_box():
     assert any('still on the GCP' in m for m in mission.messages)
 
 
-def test_waits_over_the_box_until_square_then_lands_anyway():
+def test_waits_over_the_box_until_square_then_goes_down_anyway():
     mission, sim = twisted_box(30)
     sim.yaw_rate = math.radians(1.0)  # Turns far too slowly to get there
     sim.armed = True
-    run(mission, sim, 300, until=lambda: mission.state == State.LAND)
-    assert any('deg off the box' in m and 'landing anyway' in m for m in mission.messages)
+    run(mission, sim, 300, until=lambda: mission.state == State.FINAL)
+    assert any('deg off the box' in m and 'going down anyway' in m for m in mission.messages)
     assert sim.height() == pytest.approx(0.4, abs=0.1)
 
 
@@ -388,3 +391,37 @@ def test_an_estimator_that_stays_silent_still_loses_the_target():
     sim.estimates_paused_until = sim.time + 3.0
     run(mission, sim, 5)
     assert any('-> ABORT: target lost' in m for m in mission.messages)
+
+
+# The last stretch: on 12/6 PX4's land mode slid the claw 18 cm in its last 0.4 m
+
+@pytest.mark.parametrize('final_speed, picked_up', [(0.2, True), (0.0, False)])
+def test_steering_down_beats_the_drift_of_px4s_landing(final_speed, picked_up):
+    mission, sim = make(pickup_final_speed=final_speed)
+    sim.land_drift = np.array([0.15, 0.1])   # About 0.18 m/s, as on 12/6
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.GRIP)
+    run(mission, sim, 5, until=lambda: sim.claw_at_grip is not None)
+    assert (np.linalg.norm(sim.claw_at_grip - PICKUP) < sim.grip_tolerance) == picked_up
+
+
+def test_hands_over_when_it_stops_coming_down():
+    mission, sim = make()
+    sim.box_height_error = 0.15   # The ground is 15 cm higher than the box's size says
+    fly(mission, sim)
+    assert any('FINAL -> LAND: stopped coming down' in m for m in mission.messages)
+    assert states_visited(mission) == FULL_FLIGHT
+    assert np.linalg.norm(sim.claw_at_grip - PICKUP) < sim.grip_tolerance
+
+
+def test_keeps_coming_down_after_the_camera_loses_the_box():
+    mission, sim = make()
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.FINAL)
+    sim.camera_ok = False   # The box goes out of view on the way down
+    run(mission, sim, 30, until=lambda: mission.state == State.GRIP)
+    assert mission.state == State.GRIP
+    assert not any('target lost' in m for m in mission.messages)
+    sim.camera_ok = True
+    run(mission, sim, 300, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission) == FULL_FLIGHT

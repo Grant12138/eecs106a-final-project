@@ -93,6 +93,10 @@ class SimVehicle:
         self._pickup_landed_down = None
         self._pickup_sighting = None
         self.estimates_paused_until = None  # Estimator nodes publish nothing until then
+        # PX4's land mode slides sideways at this velocity (north, east, m/s) on the way down,
+        # as on 12/6
+        self.land_drift = np.zeros(2)
+        self.box_height_error = 0.0     # The box's size puts the landed position this much lower
         self._last_target = None
         self._last_pickup_target = None
 
@@ -139,7 +143,8 @@ class SimVehicle:
             self._pickup_last = self.time
             self._pickup_sighting = PickupSighting(self.time, box=self.box is not None)
             if self.box is not None and self.height() < 2.5:
-                self._pickup_landed_down = self.pad[2] + self.px4_down_error
+                self._pickup_landed_down = (
+                    self.pad[2] + self.px4_down_error + self.box_height_error)
         target = None
         if self._estimates_paused():
             target = self._last_pickup_target
@@ -223,6 +228,7 @@ class SimVehicle:
         if length > limit:
             step *= limit / length
         self.position = self.position + step
+        self.position[2] = min(self.position[2], self.pad[2])  # The ground stops it
 
     def _turn_to(self, yaw, dt):
         if yaw is None:
@@ -233,6 +239,8 @@ class SimVehicle:
         self.heading = wrap_angle(self.heading + step)
 
     def _descend(self, dt):
+        if self.position[2] < self.pad[2]:
+            self.position[:2] += self.land_drift * dt
         self.position[2] = min(self.pad[2], self.position[2] + 0.7 * dt)
         if self.position[2] >= self.pad[2]:
             self.armed = False

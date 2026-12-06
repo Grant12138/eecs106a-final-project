@@ -172,7 +172,7 @@ Given a pickup coordinate, the drone first picks up the box from its GCP, then l
    | `gcp_side` | `pickup_detector` | The GCP's side (m): 0.6 for the numbered GCPs. The black number on it is fine |
    | `box_length`, `box_width`, `box_height` | `pickup_detector` | The box (m). The pickup estimator takes the box's size from here |
    | `ignore_regions` | `pickup_detector` | Where the landing legs are in the image (pixels). Their red stripes look like the box. Recheck after mounting the claw, and add it if it shows |
-   | `pickup_land_height` | `mission` | Below this the drone stops steering and PX4 lands. The box must still be in view: see below |
+   | `pickup_land_height` | `mission` | Where the claw is lined up over the box, the last height the box is in view: see below. From there the mission steers down slowly (FINAL) and hands PX4 the last 5 cm |
 
 4. **`pickup_land_height`:** the box drops off the top of the image once the camera is (claw-to-camera distance + half the box length) ÷ 0.65 above the box's top. With the claw at the IMU, that's (0.215 + 0.035) ÷ 0.65 = 0.38 m above the box, 0.48 m above the ground. Landed, the camera is about 0.15 m up, so that's 0.33 m above the landed height. The default 0.4 m leaves a little margin. If the claw sits farther from the camera, raise it.
 
@@ -196,7 +196,8 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 | TAKEOFF, TRANSIT | Climbs to 6 m and flies to the box, opening the claw on the way. Only the pickup detector runs until VERIFY is done | `Asking the gripper to release`, `Gripper: claw open`; `target_detector`: `Mission on the pickup leg: idle until the deliver leg` |
 | ACQUIRE, ALIGN | Finds the GCP, puts the claw over it. Won't descend until the claw has opened | Pickup estimator: `Estimate valid` |
 | DESCEND | Below about 2.5 m follows the box itself; the height comes from its size. Once the box is in view, turns at 15°/s so the jaws close across its short side, whichever way is shorter (at most 90°) | Pickup estimator: `Measuring height from the box`, `The box points N deg from north` |
-| LAND | At 0.4 m, once the claw is within 5 cm of the box and within 5° of square to it (or after 5 s), PX4 lands and disarms | `Still N m and M deg off the box after 5 s: landing anyway` if it never got that close |
+| FINAL | At 0.4 m, once the claw is within 5 cm of the box and within 5° of square to it (or after 5 s), comes down at 0.2 m/s, holding the box's position once the camera loses it | `DESCEND -> FINAL: claw over the box at 0.39 m`; `Still N m and M deg off the box after 5 s: going down anyway` if it never got that close |
+| LAND | 5 cm above the landing (or once it stops coming down), PX4 touches down and disarms | `FINAL -> LAND: 0.05 m above the landing` or `stopped coming down at N m` |
 | GRIP | Closes the claw | `LAND -> GRIP: landed on the box and disarmed`, `Gripper: claw closed` |
 | REARM | Switches to offboard and arms itself | `Sent offboard command`, `Sent arm command`, `Armed in offboard: climbing` |
 | VERIFY | Climbs to 2 m and looks at the GCP for 3 s | `Box picked up: the GCP is empty in N of M frames`. If the box is still there in at least half: lands and tries once more |
