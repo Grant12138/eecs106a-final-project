@@ -72,6 +72,6 @@ gripper:
     # TODO from the claw's builder: the Pico's z for the claw open (around the box with
     # room to spare), and closed on the box. The gripper node won't start without them.
     open_z: 70.68
-    grip_z: 34.0
+    grip_z: 32.0
     timeout: 1.0         # For the Pico's answer (s)
     travel_time: 1.0     # For the servo to get there after the Pico answers (s)
