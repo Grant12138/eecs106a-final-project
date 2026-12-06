@@ -43,6 +43,8 @@ struct Scene
   double number_shift = 0.0;
   // Another GCP, without a box, centered here (m)
   std::optional<cv::Point2d> other_gcp;
+  // The black triangles' color (BGR). In the afternoon of 12/6 they came out blue.
+  cv::Vec3b black{35, 35, 38};
 };
 
 // Inside a rectangle with rounded corners, centered at (cx, cy)
@@ -121,7 +123,7 @@ cv::Vec3b ground_color(double x, double y, const Scene & scene)
   }
   if (scene.gcp && std::abs(x) <= half && std::abs(y) <= half) {
     if (scene.number && in_number(x, y, scene)) {return cv::Vec3b(30, 30, 32);}
-    return std::abs(y) > std::abs(x) ? cv::Vec3b(35, 35, 38) : cv::Vec3b(225, 228, 230);
+    return std::abs(y) > std::abs(x) ? scene.black : cv::Vec3b(225, 228, 230);
   }
   const double n = noise(std::floor(x * 100.0), std::floor(y * 100.0));
   return cv::Vec3b(
@@ -383,6 +385,53 @@ TEST(PickupDetector, PicksTheGcpWithTheBox)
     ASSERT_TRUE(detection->gcp);
     EXPECT_LT(error_px(*detection, expected_ray(camera, {0.0, 0.0, 0.0})), 1.5)
       << "at " << height << " m";
+  }
+}
+
+// 12/6, 13:04: the camera's white balance drifted over plain grass and the black looked blue
+// (R 60, G 97, B 152), so only the white triangles were colorless
+TEST(PickupDetector, FindsTheGcpWhenItsBlackLooksBlue)
+{
+  for (const cv::Vec3b black : {cv::Vec3b(152, 97, 60), cv::Vec3b(110, 70, 45)}) {
+    for (const bool box : {true, false}) {
+      for (const Camera & camera : {
+          make_camera({0.0, 0.0, 6.0}),
+          make_camera({1.5, -1.0, 6.0}, 35.0, 3.0, -2.0, true),
+          make_camera({0.3, 0.2, 4.0}, -20.0, 2.0, 1.0, true),
+          make_camera({0.1, -0.1, 2.0}, 60.0, -2.0, 2.0, true)})
+      {
+        Scene scene;
+        scene.black = black;
+        scene.box = box;
+        const PickupDetector detector(make_config(camera));
+        const auto detection = detector.detect(render(camera, scene));
+        const bool gcp = detection && detection->gcp;
+        double error = -1.0;
+        if (gcp && !detection->box) {
+          error = error_px(*detection, expected_ray(camera, {0.0, 0.0, 0.0}));
+        }
+        std::printf(
+          "black (%d, %d, %d), box %s, camera at %.1f m: GCP %s, center off by %.2f px\n",
+          black[2], black[1], black[0], box ? "on" : "off", camera.position[2],
+          gcp ? "found" : "MISSED", error);
+        EXPECT_TRUE(gcp) << "at " << camera.position[2] << " m, box " << box;
+        if (gcp && !detection->box) {EXPECT_LT(error, 1.5);}
+      }
+    }
+  }
+}
+
+// Two white triangles meeting at a point, with grass where the black would be, aren't a GCP
+TEST(PickupDetector, IgnoresAWhiteBowTieOnGrass)
+{
+  for (const double height : {6.0, 3.0}) {
+    Scene scene;
+    scene.black = cv::Vec3b(60, 125, 75);   // Grass-green
+    scene.box = false;
+    const Camera camera = make_camera({0.2, 0.1, height}, 15.0);
+    const PickupDetector detector(make_config(camera));
+    const auto detection = detector.detect(render(camera, scene));
+    EXPECT_FALSE(detection && detection->gcp) << "at " << height << " m";
   }
 }
 

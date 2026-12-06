@@ -1,11 +1,15 @@
 // Runs PickupDetector on one image and writes debug images next to the given prefix.
 // Usage: detect_pickup <input_image> [output prefix]
+//        detect_pickup --list < paths.txt
+// With --list, reads one image path per line and prints one line per image instead:
+// path, then "gcp <x> <y> <side_px>" or "-", then "box" or "-".
 //
 // Images are scaled to 1280 wide, and the lens is taken to be the flight camera's
 // (focal length 553 px, no distortion), so photos from other cameras give rough results.
 
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,9 +18,54 @@
 
 #include "perception/pickup_detector.hpp"
 
+// The flight camera's lens, for an image of this width
+perception::PickupDetectorConfig desk_config(int cols, int rows)
+{
+  perception::PickupDetectorConfig config;
+  const double focal = 553.0 * cols / 1280.0;
+  config.camera_matrix = cv::Matx33d(focal, 0, cols / 2.0, 0, focal, rows / 2.0, 0, 0, 1);
+  return config;
+}
+
+cv::Mat read_flight_size(const std::string & path)
+{
+  cv::Mat bgr = cv::imread(path, cv::IMREAD_COLOR);
+  constexpr int kFlightWidth = 1280;
+  if (!bgr.empty() && bgr.cols != kFlightWidth) {
+    const double scale = static_cast<double>(kFlightWidth) / bgr.cols;
+    cv::resize(bgr, bgr, cv::Size(), scale, scale, cv::INTER_AREA);
+  }
+  return bgr;
+}
+
+int run_list()
+{
+  std::string path;
+  std::optional<perception::PickupDetector> detector;
+  while (std::getline(std::cin, path)) {
+    const cv::Mat bgr = read_flight_size(path);
+    if (bgr.empty()) {
+      std::cout << path << " unreadable\n";
+      continue;
+    }
+    if (!detector) {detector.emplace(desk_config(bgr.cols, bgr.rows));}
+    const auto detection = detector->detect(bgr);
+    std::cout << path;
+    if (detection && detection->gcp) {
+      std::cout << " gcp " << detection->center_px.x << " " << detection->center_px.y << " " <<
+        detection->gcp->side_px;
+    } else {
+      std::cout << " -";
+    }
+    std::cout << (detection && detection->box ? " box" : " -") << "\n";
+  }
+  return 0;
+}
+
 int main(int argc, char ** argv)
 {
   const std::vector<std::string> args(argv + 1, argv + argc);
+  if (args.size() == 1 && args[0] == "--list") {return run_list();}
   if (args.empty() || args.size() > 2) {
     std::cerr << "usage: detect_pickup <input_image> [output prefix]\n";
     return 1;
@@ -24,20 +73,12 @@ int main(int argc, char ** argv)
   const std::string input_path = args[0];
   const std::string output_prefix = args.size() == 2 ? args[1] : "pickup";
 
-  cv::Mat bgr = cv::imread(input_path, cv::IMREAD_COLOR);
+  cv::Mat bgr = read_flight_size(input_path);
   if (bgr.empty()) {
     std::cerr << "Could not read " << input_path << "\n";
     return 1;
   }
-  constexpr int kFlightWidth = 1280;
-  if (bgr.cols != kFlightWidth) {
-    const double scale = static_cast<double>(kFlightWidth) / bgr.cols;
-    cv::resize(bgr, bgr, cv::Size(), scale, scale, cv::INTER_AREA);
-  }
-
-  perception::PickupDetectorConfig config;
-  const double focal = 553.0 * bgr.cols / 1280.0;
-  config.camera_matrix = cv::Matx33d(focal, 0, bgr.cols / 2.0, 0, focal, bgr.rows / 2.0, 0, 0, 1);
+  const perception::PickupDetectorConfig config = desk_config(bgr.cols, bgr.rows);
   const perception::PickupDetector detector(config);
   perception::PickupDebugInfo debug;
 

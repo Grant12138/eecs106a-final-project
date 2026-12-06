@@ -218,10 +218,11 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 | `REARM -> DONE: PX4 would not switch to offboard and arm` | Read the reason in QGroundControl; the drone stays on the box |
 | `The box is still on the GCP …` | Check `gripper_offset`, `gripper_jaw_axis_deg` and the claw's reach. After one retry, the drone goes on to the target anyway and still opens the claw there |
 | `Saw the GCP in only N frames: could not check for the box` | Goes on to the target. Check the camera's view of the GCP from 2 m |
+| `ACQUIRE -> ABORT: target not found` with the GCP in the video | Check its colors in a frame: white must be white, and black gray or bluish, not green. Read `ColourGains` and `ColourTemperature` from `/diagnostics` (record it); white balance should be locked at about 5000 K (see Camera setup in PLAN.md) |
 
 ### On the desk
 
-`ros2 run perception detect_pickup <photo> [output prefix]` finds the GCP and the box in a photo, and writes the masks and an overlay with every GCP outline found. It assumes the flight camera's lens, so photos from other cameras give rough positions.
+`ros2 run perception detect_pickup <photo> [output prefix]` finds the GCP and the box in a photo, and writes the masks and an overlay with every GCP outline found. It assumes the flight camera's lens, so photos from other cameras give rough positions. With `--list`, it reads one image path per line from stdin and prints one result line per image, for running over many frames.
 
 ## Logs
 

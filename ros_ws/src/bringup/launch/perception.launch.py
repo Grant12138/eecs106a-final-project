@@ -37,9 +37,13 @@ def container(context):
                 'AfMode': 0,           # Manual
                 'LensPosition': 0.0,   # Dioptres (1 / distance in m): infinity
                 'camera_info_url': 'file://' + calibration,
-                # Exposure and white balance stay automatic until they're tuned on
-                # site. Then add AeEnable, ExposureTime, AnalogueGain, AwbEnable and
-                # ColourGains here (see Camera setup in docs/PLAN.md).
+                # White balance locked to daylight. Over plain grass the automatic one
+                # drifts to about 3600 K and turns the GCP's black blue (12/6, 13:04 bag);
+                # these are the gains it chose over a gray path in direct sun (about
+                # 5000 K). Recheck in very different light (see Camera setup in
+                # docs/PLAN.md). Exposure stays automatic: it kept to 0.8-1.6 ms.
+                'AwbEnable': False,
+                'ColourGains': [2.11, 1.98],  # red, blue
             }],
             extra_arguments=[{'use_intra_process_comms': True}]),
         ComposableNode(

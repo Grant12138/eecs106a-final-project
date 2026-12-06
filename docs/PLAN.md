@@ -34,7 +34,7 @@ Deferred until landing works: autonomous search over an area, human tracking.
 | `target_detector` | Runs the CV on the newest frame (queue depth 1); keeps the image stamp. On a pickup flight, idles during the pickup leg | `/camera/image_raw`, `/mission/leg` | `TargetDetection` every frame (with a `detected` flag), throttled debug image |
 | `target_estimator` | Ray → ground point in local NED; filters over time | `TargetDetection`, `VehicleAttitude`, `VehicleLocalPosition` | `TargetEstimate` |
 | `mission` | Offboard state machine and safety checks | `TargetEstimate`, `VehicleLocalPosition`, `VehicleStatus` | `OffboardControlMode`, `TrajectorySetpoint`, `VehicleCommand`, `/mission/state`, `/mission/leg` (`pickup` or `deliver`, latched) |
-| `pickup_detector` | Pickup only. Finds the GCP (one in the flying area): a colorless square on the grass with a black/white X inside (center where the diagonals cross), then the red box top itself up close. Idles once the mission is on the delivery leg | `/camera/image_raw`, `/mission/leg` | `TargetDetection` on `pickup_detection`, with `height_above_ground` set for the box, and which way its long side points |
+| `pickup_detector` | Pickup only. Finds the GCP (one in the flying area): a colorless square on the grass with a black/white X inside (center where the diagonals cross), or, when its black looks blue, the bow-tie of its two white triangles with darker, not grass-green triangles between; then the red box top itself up close. Idles once the mission is on the delivery leg | `/camera/image_raw`, `/mission/leg` | `TargetDetection` on `pickup_detection`, with `height_above_ground` set for the box, and which way its long side points |
 | `pickup_estimator` | Pickup only. A second `target_estimator`: the box's size gives the height, like the dot, and it reports which way the box points (`box_yaw`) | `pickup_detection`, PX4 | `TargetEstimate` on `pickup_estimate` |
 | `gripper` | Pickup only. Opens and closes the claw through its Pico over USB serial | | Services `/gripper/grip`, `/gripper/release` |
 | `MicroXRCEAgent` | Bridges ROS 2 ↔ PX4 over serial (TELEM2, 921600 baud) | | |
@@ -64,7 +64,7 @@ Pin `px4_msgs` to the flashed PX4 version (v1.17).
 
 Process at 1280×720, downscaled from the 2304×1296 binned mode, which keeps the full field of view (the 1536×864 mode is cropped). Each red or white band is ~29 cm: ~10 px at 15 m in 1280×720, but only ~5 px in 640×360, where the bands are more likely to blur together. Edge radii are about (2k − 1)/17 of the outer radius, k = 1…9, measured from photos of the target.
 
-1. Lock exposure and white balance, tuned on site with the replica: let auto-exposure and auto white balance settle, read the values from `/diagnostics`, then fix them (see Camera setup).
+1. Lock white balance (done 12/6) and, in steady light, exposure, tuned on site: let them settle on something gray, read the values from `/diagnostics`, then fix them (see Camera setup).
 2. Find the white square, then search for red only inside it.
 3. Red mask (implemented): redness = `(R − max(G, B)) / R`, ignoring pixels with R < 40; per-frame Otsu threshold, never below 0.25; morphological open then close with a 3 px kernel.
 4. Find every contour (`RETR_LIST`), dropping small ones and ones that touch the frame edge; undistort the contour points; `cv::fitEllipse` on each. Reject a fit if its axis ratio is above 2.5 or its RMS error is above 5% of the radius, never below 1 px (adapted from He et al., *Drones* 7(3):209, 2023, which counts exact pixel overlap instead).
@@ -96,8 +96,8 @@ v1 (week 2) is steps 1–3 plus the centroid of the red pixels. v2 (week 3) adds
   | Output size | `width: 1280`, `height: 720` |
   | `format` | `RGB888`; check that the image `encoding` is `bgr8` |
   | `FrameDurationLimits` | `[33333, 33333]` (30 fps) |
-  | Exposure | `AeEnable: false`, `ExposureTime` (µs), `AnalogueGain`. libcamera 0.2 has no `ExposureTimeMode`. |
-  | White balance | `AwbEnable: false`, `ColourGains: [red, blue]` |
+  | Exposure | Automatic for now: on 12/6 it kept to 0.8–1.6 ms at gain 1.12. To lock: `AeEnable: false`, `ExposureTime` (µs), `AnalogueGain`. libcamera 0.2 has no `ExposureTimeMode`. |
+  | White balance | Locked: `AwbEnable: false`, `ColourGains: [2.11, 1.98]` (red, blue). Over plain grass the automatic one drifted to about 3600 K and turned the GCP's black blue; these are what it chose over a gray path in direct sun (about 5000 K). To retune in different light: unlock it, point the camera at something gray, and read `ColourGains` from `/diagnostics`. |
 
 - **Timestamps:** `header.stamp` is the sensor capture time (when the first row starts exposing), converted by `camera_ros` to ROS time.
 
