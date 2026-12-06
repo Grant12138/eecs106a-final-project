@@ -38,10 +38,11 @@ public:
     config_.min_square_side_px = declare_parameter("min_square_side_px", config_.min_square_side_px);
     config_.neutral_floor = declare_parameter("neutral_floor", config_.neutral_floor);
     config_.min_square_fill = declare_parameter("min_square_fill", config_.min_square_fill);
-    config_.min_bowtie_fill = declare_parameter("min_bowtie_fill", config_.min_bowtie_fill);
     config_.min_white_brightness =
       declare_parameter("min_white_brightness", config_.min_white_brightness);
-    config_.max_dark_greenness = declare_parameter("max_dark_greenness", config_.max_dark_greenness);
+    config_.min_bowtie_fill = declare_parameter("min_bowtie_fill", config_.min_bowtie_fill);
+    config_.max_bowtie_fill = declare_parameter("max_bowtie_fill", config_.max_bowtie_fill);
+    config_.max_dark_tint = declare_parameter("max_dark_tint", config_.max_dark_tint);
     config_.max_square_aspect = declare_parameter("max_square_aspect", config_.max_square_aspect);
     config_.min_pattern_contrast =
       declare_parameter("min_pattern_contrast", config_.min_pattern_contrast);

@@ -392,7 +392,7 @@ TEST(PickupDetector, PicksTheGcpWithTheBox)
 // (R 60, G 97, B 152), so only the white triangles were colorless
 TEST(PickupDetector, FindsTheGcpWhenItsBlackLooksBlue)
 {
-  for (const cv::Vec3b black : {cv::Vec3b(152, 97, 60), cv::Vec3b(110, 70, 45)}) {
+  for (const cv::Vec3b & black : {cv::Vec3b(152, 97, 60), cv::Vec3b(110, 70, 45)}) {
     for (const bool box : {true, false}) {
       for (const Camera & camera : {
           make_camera({0.0, 0.0, 6.0}),
@@ -421,17 +421,22 @@ TEST(PickupDetector, FindsTheGcpWhenItsBlackLooksBlue)
   }
 }
 
-// Two white triangles meeting at a point, with grass where the black would be, aren't a GCP
-TEST(PickupDetector, IgnoresAWhiteBowTieOnGrass)
+// Two white triangles meeting at a point, with grass or the bullseye's red where the black
+// would be, aren't a GCP. Before the black had to be bluish, the bullseye's sheet passed (11/21).
+TEST(PickupDetector, IgnoresAWhiteBowTieWithGreenOrRedBetween)
 {
-  for (const double height : {6.0, 3.0}) {
-    Scene scene;
-    scene.black = cv::Vec3b(60, 125, 75);   // Grass-green
-    scene.box = false;
-    const Camera camera = make_camera({0.2, 0.1, height}, 15.0);
-    const PickupDetector detector(make_config(camera));
-    const auto detection = detector.detect(render(camera, scene));
-    EXPECT_FALSE(detection && detection->gcp) << "at " << height << " m";
+  for (const cv::Vec3b & between : {cv::Vec3b(60, 125, 75), cv::Vec3b(40, 40, 205)}) {
+    for (const double height : {6.0, 3.0}) {
+      Scene scene;
+      scene.black = between;
+      scene.box = false;
+      const Camera camera = make_camera({0.2, 0.1, height}, 15.0);
+      const PickupDetector detector(make_config(camera));
+      const auto detection = detector.detect(render(camera, scene));
+      EXPECT_FALSE(detection && detection->gcp) <<
+        "at " << height << " m, between (" << int(between[2]) << ", " << int(between[1]) << ", " <<
+        int(between[0]) << ")";
+    }
   }
 }
 

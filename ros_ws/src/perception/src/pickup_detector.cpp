@@ -100,6 +100,17 @@ cv::Mat make_neutral_mask(const cv::Mat & saturation, const PickupDetectorConfig
   return mask;
 }
 
+// Just the white: colorless and bright. Pale grass is colorless too, but only in specks,
+// which the cleanup removes, so the GCP's white triangles come out on their own.
+cv::Mat make_white_mask(
+  const cv::Mat & saturation, const cv::Mat & brightness, const PickupDetectorConfig & config)
+{
+  cv::Mat mask = (saturation < config.max_neutral_saturation * 255.0) &
+    (brightness >= config.min_white_brightness);
+  clean_mask(mask, config.morph_kernel_size);
+  return mask;
+}
+
 cv::Point2d map_unit(const cv::Matx33d & H, double x, double y)
 {
   const cv::Vec3d v = H * cv::Vec3d(x, y, 1.0);
@@ -144,7 +155,7 @@ struct Triangle
   double brightness = 0.0;   // Medians (0-255): largest channel
   double luma = 0.0;         // 0.299 R + 0.587 G + 0.114 B: blue counts little
   double saturation = 0.0;
-  double greenness = 0.0;    // G above both R and B; negative when it isn't the largest
+  double blueness = 0.0;     // B above both R and G; negative when it isn't the largest
 };
 
 std::optional<Triangle> measure_triangle(
@@ -153,7 +164,7 @@ std::optional<Triangle> measure_triangle(
 {
   const std::vector<cv::Point> points = triangle_samples(H, p, q, brightness.size());
   if (points.empty()) {return std::nullopt;}
-  std::vector<double> v, y, s, g;
+  std::vector<double> v, y, s, u;
   for (const cv::Point & at : points) {
     v.push_back(brightness.at<uchar>(at));
     s.push_back(saturation.at<uchar>(at));
@@ -161,17 +172,10 @@ std::optional<Triangle> measure_triangle(
     const double green = channels[1].at<uchar>(at);
     const double red = channels[2].at<uchar>(at);
     y.push_back(0.299 * red + 0.587 * green + 0.114 * blue);
-    g.push_back(green - std::max(blue, red));
+    u.push_back(blue - std::max(red, green));
   }
-  return Triangle{median(v), median(y), median(s), median(g)};
+  return Triangle{median(v), median(y), median(s), median(u)};
 }
-
-// A four-sided outline that might be the GCP, and how much of it was colorless
-struct Candidate
-{
-  Contour quad;
-  double fill = 0.0;   // Colorless area / the four-sided fit's area
-};
 
 // Four convex corners fitting the hull, or empty
 Contour fit_quad(const Contour & hull)
@@ -182,95 +186,78 @@ Contour fit_quad(const Contour & hull)
   return quad;
 }
 
-// Median brightness of a colorless piece: at its middle and halfway out to each corner of its
-// hull, so a printed number on a white triangle doesn't decide it
-double piece_brightness(const Contour & hull, const cv::Mat & brightness)
+// A four-sided outline that might be the GCP
+struct Candidate
 {
-  const cv::Moments m = cv::moments(hull);
-  if (m.m00 <= 0.0) {return 0.0;}
-  const cv::Point2d middle(m.m10 / m.m00, m.m01 / m.m00);
-  std::vector<double> values;
-  const auto sample = [&](const cv::Point2d & p) {
-      const cv::Point at(static_cast<int>(std::lround(p.x)), static_cast<int>(std::lround(p.y)));
-      if (at.x >= 0 && at.y >= 0 && at.x < brightness.cols && at.y < brightness.rows) {
-        values.push_back(brightness.at<uchar>(at));
-      }
-    };
-  sample(middle);
-  for (const cv::Point & corner : hull) {sample((middle + cv::Point2d(corner)) / 2.0);}
-  return values.empty() ? 0.0 : median(values);
-}
-
-// A colorless piece that might be one of the GCP's white triangles
-struct Piece
-{
-  Contour hull;
-  double area = 0.0;
-  double brightness = 0.0;
+  Contour quad;
+  double fill = 0.0;         // The mask's area / the four-sided fit's area
+  bool white_only = false;   // From the white mask: just the white triangles
 };
 
-// Outlines from the colorless mask: each outline on its own (the whole GCP, or the white
-// bow-tie when the black looks blue), and pairs of bright pieces (the bow-tie cut in two by
-// the box, which also cuts the tips off, so a piece can have three corners or four)
-std::vector<Candidate> find_candidates(
-  const cv::Mat & neutral_mask, const cv::Mat & brightness, const PickupDetectorConfig & config)
+// Outlines in a mask that fit four corners. From the white mask, also pairs of pieces: the
+// box at the middle can cut the white bow-tie in two, and cut the tips off, so a piece can
+// have three corners or four.
+void add_candidates(
+  const cv::Mat & mask, bool white_only, const PickupDetectorConfig & config,
+  std::vector<Candidate> & candidates)
 {
   const double min_area = config.min_square_side_px * config.min_square_side_px;
-  std::vector<Candidate> candidates;
-  std::vector<Piece> pieces;
-  for (const Contour & contour : find_contours(neutral_mask, kMinContourPoints)) {
+  std::vector<std::pair<Contour, double>> pieces;   // Hull, outline area
+  for (const Contour & contour : find_contours(mask, kMinContourPoints)) {
     const double area = cv::contourArea(contour);
     // A white triangle is a quarter of the GCP; perspective and the box make it a bit smaller
-    if (area < min_area / 6.0) {continue;}
+    if (area < (white_only ? min_area / 6.0 : min_area)) {continue;}
     Contour hull;
     cv::convexHull(contour, hull);
     Contour quad = fit_quad(hull);
     if (!quad.empty()) {
       const double fill = area / cv::contourArea(quad);
-      candidates.push_back(Candidate{std::move(quad), fill});
+      candidates.push_back(Candidate{std::move(quad), fill, white_only});
     }
-    const double piece_v = piece_brightness(hull, brightness);
-    if (piece_v >= config.min_white_brightness) {pieces.push_back(Piece{std::move(hull), area, piece_v});}
+    if (white_only) {pieces.emplace_back(std::move(hull), area);}
   }
-  // Only the brightest few: a grassy frame has many colorless patches, but white is brightest
-  constexpr size_t kMaxPieces = 10;
+  // Only the biggest few: the white mask has little else in it
+  constexpr size_t kMaxPieces = 8;
   if (pieces.size() > kMaxPieces) {
     std::nth_element(
       pieces.begin(), pieces.begin() + kMaxPieces, pieces.end(),
-      [](const Piece & a, const Piece & b) {return a.brightness > b.brightness;});
+      [](const auto & a, const auto & b) {return a.second > b.second;});
     pieces.resize(kMaxPieces);
   }
   for (size_t i = 0; i < pieces.size(); ++i) {
     for (size_t j = i + 1; j < pieces.size(); ++j) {
-      const double a = pieces[i].area;
-      const double b = pieces[j].area;
+      const double a = pieces[i].second;
+      const double b = pieces[j].second;
       if (std::max(a, b) > 2.0 * std::min(a, b)) {continue;}
-      Contour both = pieces[i].hull;
-      both.insert(both.end(), pieces[j].hull.begin(), pieces[j].hull.end());
+      Contour both = pieces[i].first;
+      both.insert(both.end(), pieces[j].first.begin(), pieces[j].first.end());
       Contour hull;
       cv::convexHull(both, hull);
       Contour quad = fit_quad(hull);
       if (quad.empty()) {continue;}
       const double fill = (a + b) / cv::contourArea(quad);
-      candidates.push_back(Candidate{std::move(quad), fill});
+      candidates.push_back(Candidate{std::move(quad), fill, true});
     }
   }
-  return candidates;
 }
 
-// Colorless outlines with the GCP's X inside: of the four triangles between the corners and
-// the middle, one opposite pair dark and the other light. The light pair (white) must be
-// colorless. The dark pair (black) must be colorless or, when it looks blue, at least not
-// grass-green. That leaves out the bullseye's sheet (red rings), patches of dry grass (green
-// between), and two white things with grass between them.
+// Outlines with the GCP's X inside: of the four triangles between the corners and the
+// middle, one opposite pair dark and the other light. The light pair (white) must be
+// colorless. The dark pair (black) must be colorless or, when it looks blue, bluish. That
+// leaves out the bullseye's sheet (red rings), patches of dry grass (green between), and two
+// white things with grass between them.
 std::vector<Gcp> find_squares(
-  const cv::Mat & neutral_mask, const cv::Mat & brightness, const cv::Mat & saturation,
-  const cv::Mat (&channels)[3], const PickupDetectorConfig & config, PickupDebugInfo * debug)
+  const cv::Mat & neutral_mask, const cv::Mat & white_mask, const cv::Mat & brightness,
+  const cv::Mat & saturation, const cv::Mat (&channels)[3], const PickupDetectorConfig & config,
+  PickupDebugInfo * debug)
 {
   std::vector<Gcp> squares;
   const double min_area = config.min_square_side_px * config.min_square_side_px;
   const double max_saturation = config.max_neutral_saturation * 255.0;
-  for (const Candidate & candidate : find_candidates(neutral_mask, brightness, config)) {
+  std::vector<Candidate> candidates;
+  add_candidates(neutral_mask, false, config, candidates);
+  add_candidates(white_mask, true, config, candidates);
+  for (const Candidate & candidate : candidates) {
     const Contour & quad = candidate.quad;
     const double quad_area = cv::contourArea(quad);
     if (candidate.fill < config.min_bowtie_fill || quad_area < min_area) {continue;}
@@ -314,18 +301,21 @@ std::vector<Gcp> find_squares(
         }
         if (colorless) {return X::kColorless;}
         const auto black = [&](const Triangle & d) {
-            return d.saturation <= max_saturation || d.greenness <= config.max_dark_greenness;
+            return d.saturation <= max_saturation || d.blueness >= -config.max_dark_tint;
           };
         return black(t[dark_1]) && black(t[dark_2]) ? X::kBlueBlack : X::kNone;
       };
     X x = is_x(0, 2, 1, 3);
     if (x == X::kNone) {x = is_x(1, 3, 0, 2);}
     if (x == X::kNone) {continue;}
-    // All colorless: the whole GCP is the outline, so it fills its square (as before the
-    // bow-tie was allowed). Blue black: the outline is just the white bow-tie.
-    if (x == X::kColorless &&
+    // From the colorless mask with colorless black, the whole GCP is the outline, so it fills
+    // its square (as before the white mask was added). Otherwise the outline is just the white.
+    if (!candidate.white_only && x == X::kColorless &&
       (candidate.fill < config.min_square_fill || candidate.fill * quad_area < min_area))
     {
+      continue;
+    }
+    if ((candidate.white_only || x == X::kBlueBlack) && candidate.fill > config.max_bowtie_fill) {
       continue;
     }
     if (debug) {debug->squares.push_back(quad);}
@@ -534,8 +524,9 @@ std::optional<PickupDetection> PickupDetector::detect(
 
   const cv::Mat saturation = make_saturation(brightness, darkest, config_);
   const cv::Mat neutral_mask = make_neutral_mask(saturation, config_);
+  const cv::Mat white_mask = make_white_mask(saturation, brightness, config_);
   const std::vector<Gcp> gcps =
-    find_squares(neutral_mask, brightness, saturation, channels, config_, debug);
+    find_squares(neutral_mask, white_mask, brightness, saturation, channels, config_, debug);
 
   const cv::Mat raw_red_mask = make_red_mask(channels, config_);
   const std::optional<Gcp> gcp = choose_gcp(gcps, raw_red_mask, config_, debug);

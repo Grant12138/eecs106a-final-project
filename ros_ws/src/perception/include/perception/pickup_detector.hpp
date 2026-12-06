@@ -27,19 +27,22 @@ struct PickupDetectorConfig
   double min_square_side_px = 35.0;
   double min_square_fill = 0.8;         // Outline's area / area of its four-sided fit
   // The black triangles can look blue: the camera's white balance drifts over plain grass,
-  // and the black reflects the sky (12/6). Then only the white triangles are colorless: a
-  // bow-tie filling about half of the GCP's square, or two separate triangles if the box
-  // covers the point where they meet. Such outlines count down to this fill.
+  // and the black reflects the sky (12/6). And pale grass next to the GCP can join its
+  // colorless outline. So the white triangles are also looked for on their own: colorless and
+  // at least min_white_brightness (0-255), which leaves pale grass as specks. They make a
+  // bow-tie filling about half of the GCP's square, or two pieces if the box covers the point
+  // where they meet; such outlines count with a fill between these.
+  double min_white_brightness = 200.0;
   double min_bowtie_fill = 0.35;
-  // The pieces of such a bow-tie are white: at least this bright (0-255) in the middle
-  double min_white_brightness = 160.0;
+  double max_bowtie_fill = 0.75;
   double max_square_aspect = 1.6;       // Longest side / shortest, allowing for perspective
   // The X inside: one opposite pair darker than the other by this much (0-255), and at most
   // this fraction as bright. The light pair must be colorless; the dark pair colorless too,
-  // or at least not grass-green: green above both red and blue by at most this (0-255).
+  // or bluish: blue below the larger of red and green by at most this (0-255). Grass (green),
+  // the bullseye's rings (red) and dirt fail that.
   double min_pattern_contrast = 30.0;
   double max_dark_to_light = 0.7;
-  double max_dark_greenness = 12.0;
+  double max_dark_tint = 8.0;
   // If more than one square passes (a look-alike), the one with at least this much red in its
   // middle, the box, wins. An empty GCP's middle has none; from 8 m the box gives about 8%.
   double min_box_evidence = 0.05;
