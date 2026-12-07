@@ -139,14 +139,22 @@ Error budget at 15 m (every term shrinks as the drone descends):
 | LAND | `VEHICLE_CMD_NAV_LAND`: PX4 lands in place and disarms | Disarmed |
 | ABORT | Target lost > 2 s (above 2 m in DESCEND) or fault: hold, climb to 12 m, retry once; then RTL | |
 
+After landing on the target (`end` land), unless turned off (`release_after_landing`, `return_after_landing`), the mission flies back to where the pilot armed. It flies this leg itself rather than with PX4's RTL, because PX4 moves home to wherever it last armed.
+
+| State | Action | Exit |
+|---|---|---|
+| RELEASE | Landed and disarmed by PX4: open the claw | Open, or 10 s → REARM; any other disarm → DONE, claw untouched |
+| REARM | On the target: stream setpoints, switch to Offboard, arm | Armed in offboard → TAKEOFF; mode change → OVERRIDDEN |
+| TAKEOFF, TRANSIT | Climb to 12 m, fly to the launch point (leg `return`: no detector runs) | Within 0.3 m, or 5 s after getting there → LAND |
+| LAND | PX4 lands in place and disarms | DONE |
+
 With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it), turning so the jaws close across the box's short side (if `gripper_jaw_axis_deg` is set), and settling at 0.4 m by the box's size until the claw is within 5 cm and 5° of square. Then FINAL steers down at 0.2 m/s in offboard, holding the box's position once the camera loses it, and hands over to PX4's land mode 5 cm above the landing (or as soon as it stops coming down): on 12/6 land mode drifted 18 cm when given the last 0.4 m. Without the box's height (1.5 m by PX4's height) PX4 lands from there. Then:
 
 | State | Action | Exit |
 |---|---|---|
 | GRIP | Landed and disarmed by PX4: close the claw | Claw closed → REARM; any other disarm → DONE |
 | REARM | Stream setpoints, switch to Offboard, arm | Armed in offboard → VERIFY; mode change → OVERRIDDEN |
-| VERIFY | Climb to 2 m, watch the GCP for 3 s | GCP seen empty → TAKEOFF to 12 m and the usual landing; box still there → land on it again (once); GCP not seen → go on |
-| RELEASE | After the landing on the target: open the claw | DONE |
+| VERIFY | Climb to 2 m, watch the GCP for 3 s | GCP seen empty → TAKEOFF to 12 m and the usual landing, RELEASE and return; box still there → land on it again (once); GCP not seen → go on |
 
 Safety: the safety pilot can switch to Position mode at any time. Setpoints and heartbeat at ≥ 20 Hz. PX4 params: offboard-loss failsafe (`COM_OF_LOSS_T`, `COM_OBL_RC_ACT`), geofence (`GF_MAX_VER_DIST` = 15 m, horizontal limit), velocity limits.
 

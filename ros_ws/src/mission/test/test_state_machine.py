@@ -15,8 +15,13 @@ COORDINATE = (18.5, 4.0)  # Given coordinate: on the target, 1.8 m from its cent
 
 
 def make(coordinate=COORDINATE, **config):
-    """Return a mission that has seen the drone disarmed on the pad."""
+    """
+    Return a mission that has seen the drone disarmed on the pad.
+
+    It ends on the target: what comes after landing there is in test_return.py.
+    """
     lat, lon = reproject(*coordinate, *REF_LATLON)
+    config = {'release_after_landing': False, 'return_after_landing': False, **config}
     mission = Mission(MissionConfig(**config), lat, lon)
     sim = SimVehicle()
     mission.step(sim.state())

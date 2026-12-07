@@ -74,7 +74,9 @@ Passing `params_file` points at the source copy of `flight.yaml`, so edits apply
 | `transit` | Fly to the coordinate, hover 10 s, land there | 5. Offboard, no vision |
 | `align` | Hold over the target at 12 m for 10 s, land | 6. Vision, no descent |
 | `descend` | Descend over the target to 4 m, hold 10 s, land | 7. Partial descent |
-| `land` | Land on the target | 8. Full landing |
+| `land` | Land on the target, open the claw, then fly back to where the pilot armed and land there | 8. Full landing |
+
+After landing on the target, the claw opens (`release_after_landing`) and the drone flies back (`return_after_landing`). Both are on by default; turn either off on the launch command, e.g. `return_after_landing:=false`, or in `flight.yaml`. With the claw opening, the gripper node starts too.
 
 ### Recording
 
@@ -107,7 +109,13 @@ Each state change is logged as `OLD -> NEW: reason` and published on `/mission/s
 | ACQUIRE | Hovers until the target estimate is valid (up to 20 s) | Estimator: `Estimate valid: (N, E) +- σ m` |
 | ALIGN | Moves over the estimate at 1 m/s until within 0.3 m | |
 | DESCEND | Descends at 1 m/s, 0.5 m/s below 4 m, following the estimate. Below about 3.5 m the height comes from the center dot | Estimator: `Measuring height from the center dot: ...`. If over 1 m off: `holding height to re-align` |
-| LAND | Below 0.8 m (2 m if the dot never gave the height), PX4 lands in place and disarms | `Sent land command to PX4`, `LAND -> DONE: landed and disarmed` |
+| LAND | Below 0.8 m (2 m if the dot never gave the height), PX4 lands in place and disarms | `Sent land command to PX4`, `LAND -> RELEASE: landed on the target and disarmed` |
+| RELEASE | Opens the claw, disarmed on the target. Waits up to 10 s for the gripper, then goes on anyway | `Asking the gripper to release`, `Gripper: claw open`, `RELEASE -> REARM: claw open; arming again to fly back to the launch point, N m away` |
+| REARM | Switches to offboard and **arms itself**, about 2 s after the claw opens | `Sent offboard command`, `Sent arm command`, `Armed in offboard: climbing` |
+| TAKEOFF, TRANSIT | Climbs to 12 m, flies back to where the pilot armed, and waits there until within 0.3 m (5 s at most). No detector runs | `REARM -> TAKEOFF: climbing to fly back to the launch point`; detectors: `idle` |
+| LAND | PX4 lands in place and disarms | `TRANSIT -> LAND: 0.12 m from the launch point`, `LAND -> DONE: landed back at the launch point and disarmed` |
+
+**Stay clear of the drone on the target: it arms again by itself.** It only does so after PX4 has landed and disarmed by itself. If the pilot disarms or kills it during the landing, it stays on the ground with the claw shut. Switching modes while it sits on the target also keeps it there for good.
 
 Other nodes, in order:
 
@@ -120,10 +128,13 @@ Other nodes, in order:
 |---|---|---|
 | Pilot, during the countdown | Disarm | Back to PREFLIGHT; arming again restarts the countdown |
 | Pilot, in flight | Switch flight mode | OVERRIDDEN: the mission sends nothing more. Restart the launch to fly again |
-| Operator | `ros2 service call /mission/abort std_srvs/srv/Trigger` | Before takeoff: mission stops. In flight: PX4 returns to launch |
+| Operator | `ros2 service call /mission/abort std_srvs/srv/Trigger` | Before takeoff, or on the target: mission stops. In flight: PX4 returns to launch |
+| Pilot, on the target | Switch flight mode before it arms again | OVERRIDDEN: it stays on the ground |
 | Mission | Target not found in 20 s, or lost for 2 s above 2 m | ABORT: climbs to 12 m, retries once, then returns to launch |
 | Mission | Target lost for 1 s below 2 m (`end:=land`) | LAND: PX4 lands in place |
 | PX4 | Failsafe, or offboard setpoints stop for 1 s | PX4's own failsafe action; the mission stops |
+
+On the way back, PX4's home is the target, not the launch point: PX4 sets home wherever it arms. So an abort or a failsafe RTL then goes back to the target and lands there.
 
 ## Messages that need action
 
@@ -202,7 +213,7 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 | REARM | Switches to offboard and arms itself | `Sent offboard command`, `Sent arm command`, `Armed in offboard: climbing` |
 | VERIFY | Climbs to 2 m and looks at the GCP for 3 s | `Box picked up: the GCP is empty in N of M frames`. If the box is still there in at least half: lands and tries once more |
 | TAKEOFF … LAND | The usual landing on the target, at 12 m. The bullseye detector takes over from the pickup detector | `target_detector`: `Mission on the deliver leg: detecting`; `pickup_detector`: `… idle until the pickup leg` |
-| RELEASE | Opens the claw | `LAND -> RELEASE`, `RELEASE -> DONE: box released` |
+| RELEASE … LAND | Opens the claw and flies back, as in [A normal flight](#a-normal-flight) | `LAND -> RELEASE`, `RELEASE -> REARM: box released; arming again to fly back …` |
 
 **The mission only closes the claw or arms again after PX4 has landed and disarmed by itself.** If the pilot disarms or kills the drone, or switches modes while it re-arms, the mission stops for good. An `/mission/abort` on the ground just stops it.
 

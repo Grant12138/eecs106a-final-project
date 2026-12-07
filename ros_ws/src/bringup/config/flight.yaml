@@ -30,6 +30,11 @@ mission:
     max_height: 15.0
     takeoff_delay: 5.0
     # How far the flight goes is the launch file's `end` argument, not set here.
+    # After landing on the target (end:=land): open the claw, then arm again, fly back to
+    # where the pilot armed at cruise_height, and land there. The launch arguments of the
+    # same names override these.
+    release_after_landing: true
+    return_after_landing: true
 
     # Pickup: the box's coordinate, on its GCP (degrees). With both set (here or on the
     # launch command), the drone picks up the box first, then delivers it to the target.

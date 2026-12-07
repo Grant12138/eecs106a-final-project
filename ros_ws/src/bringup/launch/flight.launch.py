@@ -11,6 +11,11 @@ target_lat and target_lon override the coordinate in params_file; leave both
 off to use the file's. The mission takes off takeoff_delay seconds after the
 pilot arms.
 
+With end:=land, after landing on the target the mission opens the claw, then
+arms again, flies back to where the pilot armed, and lands there. Turn either
+off with release_after_landing:=false or return_after_landing:=false (or in
+params_file). Opening the claw adds the gripper node.
+
 Given a pickup coordinate too (pickup_lat and pickup_lon, here or in
 params_file), the drone first picks up the box from its GCP, then lands on
 the target and lets go of it. That adds the pickup detector, a second
@@ -48,6 +53,16 @@ def coordinate_overrides(context, names):
         if not math.isfinite(value):
             raise RuntimeError(f'{name} must be a finite number of degrees')
         overrides[name] = value
+    return overrides
+
+
+def flag_overrides(context, names):
+    """Read true/false arguments from the command line: those left empty aren't overrides."""
+    overrides = {}
+    for name in names:
+        text = LaunchConfiguration(name).perform(context).strip().lower()
+        if text:
+            overrides[name] = text == 'true'
     return overrides
 
 
@@ -93,6 +108,10 @@ def flight_nodes(context):
     overrides.update(pickup)
     if has_pickup:
         overrides['pickup_end'] = LaunchConfiguration('pickup_end').perform(context)
+    overrides.update(flag_overrides(context, ('release_after_landing', 'return_after_landing')))
+    # True unless turned off: the same default as the mission's
+    releases = bool(overrides.get(
+        'release_after_landing', mission_file.get('release_after_landing', True)))
 
     bringup = get_package_share_directory('bringup')
     nodes = [
@@ -118,7 +137,7 @@ def flight_nodes(context):
             output='screen'),
     ]
     if has_pickup:
-        nodes += [
+        nodes.append(
             Node(
                 package='estimation',
                 executable='target_estimator',
@@ -128,14 +147,15 @@ def flight_nodes(context):
                     ('target_detection', 'pickup_detection'),
                     ('target_estimate', 'pickup_estimate'),
                 ],
-                output='screen'),
+                output='screen'))
+    if has_pickup or releases:
+        nodes.append(
             Node(
                 package='gripper',
                 executable='gripper',
                 name='gripper',
                 parameters=[params_file],
-                output='screen'),
-        ]
+                output='screen'))
     return nodes
 
 
@@ -170,5 +190,13 @@ def generate_launch_description():
             default_value='deliver',
             choices=PICKUP_ENDINGS,
             description='Where the pickup stops; with deliver, the flight goes on to the target'),
+        DeclareLaunchArgument(
+            'release_after_landing', default_value='', choices=['', 'true', 'false'],
+            description='Open the claw after landing on the target; empty: params_file '
+                        '(default true)'),
+        DeclareLaunchArgument(
+            'return_after_landing', default_value='', choices=['', 'true', 'false'],
+            description='Then arm again and fly back to the launch point; empty: params_file '
+                        '(default true)'),
         OpaqueFunction(function=flight_nodes),
     ])

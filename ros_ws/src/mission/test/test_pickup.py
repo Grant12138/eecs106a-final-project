@@ -26,8 +26,13 @@ FULL_FLIGHT = [
 
 
 def make(gripper_offset=(0.0, 0.0), **config):
-    """Return a pickup-and-delivery mission that has seen the drone disarmed on the pad."""
+    """
+    Return a pickup-and-delivery mission that has seen the drone disarmed on the pad.
+
+    It ends on the target: flying back from there is in test_return.py.
+    """
     lat, lon = reproject(*TARGET_COORDINATE, *REF_LATLON)
+    config = {'release_after_landing': False, 'return_after_landing': False, **config}
     pickup_lat, pickup_lon = reproject(*PICKUP_COORDINATE, *REF_LATLON)
     mission = Mission(
         MissionConfig(gripper_offset=gripper_offset, **config), lat, lon, pickup_lat, pickup_lon)

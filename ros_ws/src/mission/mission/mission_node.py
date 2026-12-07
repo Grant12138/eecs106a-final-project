@@ -52,8 +52,8 @@ class MissionNode(Node):
     (std_srvs/Trigger). Publishes the current state on ~/state.
 
     Given pickup_lat and pickup_lon, it also follows pickup_estimate and
-    pickup_detection, and calls the gripper node's /gripper/grip and
-    /gripper/release services (std_srvs/Trigger).
+    pickup_detection. With a pickup, or release_after_landing, it calls the
+    gripper node's /gripper/grip and /gripper/release services (std_srvs/Trigger).
     """
 
     def __init__(self):
@@ -117,6 +117,7 @@ class MissionNode(Node):
                 TargetEstimate, 'pickup_estimate', self._on_pickup_target, 10)
             self.create_subscription(
                 TargetDetection, 'pickup_detection', self._on_pickup_detection, 10)
+        if has_pickup or config.release_after_landing:
             self._grip_client = self.create_client(Trigger, '/gripper/grip')
             self._release_client = self.create_client(Trigger, '/gripper/release')
 
@@ -127,6 +128,14 @@ class MissionNode(Node):
             f'Target coordinate {target_lat:.7f}, {target_lon:.7f}; ending: {config.end}; '
             f'cruise {config.cruise_height} m. Takes off {config.takeoff_delay:g} s after the '
             'pilot arms.')
+        if config.end == 'land' and (config.release_after_landing or config.return_after_landing):
+            then = []
+            if config.release_after_landing:
+                then.append('opens the claw')
+            if config.return_after_landing:
+                then.append('arms again, flies back to where the pilot armed, and lands there')
+            self.get_logger().info(
+                f'After landing on the target, it {" then ".join(then)}. Stay clear of it.')
         if has_pickup:
             forward, right = config.gripper_offset
             self.get_logger().info(

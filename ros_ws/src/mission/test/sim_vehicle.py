@@ -43,12 +43,16 @@ class SimVehicle:
     the claw misses if they're more than max_twist_deg from square to the box.
 
     In offboard, the heading follows the setpoint's yaw at up to yaw_rate.
+
+    Like PX4, home is where it last armed (by command; the test's arming leaves it at the
+    pad), and RTL flies there.
     """
 
     def __init__(self, target=(20.0, 5.0), pad_down=0.05, seed=0, pickup=None):
         self.time = 100.0
         self.position = np.array([0.0, 0.0, pad_down])
         self.pad = self.position.copy()
+        self.home = self.pad.copy()
         self.armed = False
         self.nav_state = NAV_STATE_POSCTL
         self.failsafe = False
@@ -132,7 +136,7 @@ class SimVehicle:
             armed=self.armed if self.status_known else None,
             nav_state=self.nav_state, failsafe=self.failsafe,
             ref_latlon=REF_LATLON, gps_fix_type=self.gps_fix_type, target=target,
-            **self._pickup_state())
+            gripper=self.gripper, disarm_reason=self.disarm_reason, **self._pickup_state())
 
     def _pickup_state(self):
         if self.pickup is None:
@@ -158,8 +162,7 @@ class SimVehicle:
                 last_detection=self._pickup_last, received=self.time,
                 landed_down=self._pickup_landed_down, box_yaw=box_yaw)
         self._last_pickup_target = target
-        return {'pickup_target': target, 'pickup_sighting': self._pickup_sighting,
-                'gripper': self.gripper, 'disarm_reason': self.disarm_reason}
+        return {'pickup_target': target, 'pickup_sighting': self._pickup_sighting}
 
     def _estimates_paused(self):
         return self.estimates_paused_until is not None and self.time < self.estimates_paused_until
@@ -175,7 +178,9 @@ class SimVehicle:
             elif command == Command.RTL and self.armed:
                 self.nav_state = NAV_STATE_AUTO_RTL
             elif command == Command.ARM and self.accept_arm:
-                self.armed = self.armed or self.nav_state == NAV_STATE_OFFBOARD
+                if not self.armed and self.nav_state == NAV_STATE_OFFBOARD:
+                    self.armed = True
+                    self.home = self.position.copy()
             elif command in (Command.GRIP, Command.RELEASE) and self.gripper_ok:
                 closed = command == Command.GRIP
                 self._pending_gripper = (self.time + 0.5, closed)
@@ -194,8 +199,8 @@ class SimVehicle:
             elif self.nav_state == NAV_STATE_AUTO_LAND:
                 self._descend(dt)
             elif self.nav_state == NAV_STATE_AUTO_RTL:
-                home = np.array([self.pad[0], self.pad[1], self.position[2]])
-                if np.linalg.norm(self.position[:2] - self.pad[:2]) > 0.2:
+                home = np.array([self.home[0], self.home[1], self.position[2]])
+                if np.linalg.norm(self.position[:2] - self.home[:2]) > 0.2:
                     self._fly_to(home, dt)
                 else:
                     self._descend(dt)

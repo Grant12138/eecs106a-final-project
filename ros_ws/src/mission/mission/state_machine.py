@@ -15,7 +15,11 @@ Given a pickup coordinate, the flight has two legs. The pickup leg flies to
 the box on its GCP, lands on it, closes the claw, arms again by itself, and
 checks from low overhead that the box came along. The delivery leg is the
 landing on the red target, then the claw opens. Without one, there is only
-the delivery leg, and nothing differs from a plain landing.
+the delivery leg.
+
+After landing on the target, the claw opens (release_after_landing), then
+the drone arms again by itself, climbs to cruise height, flies back to
+where the pilot armed it, and lands there (return_after_landing).
 
 Positions are PX4 local NED (m). Heights are measured up from where the
 reference point sat when the drone last took off, by PX4's height. In
@@ -29,7 +33,7 @@ from enum import Enum
 import math
 from typing import Dict, List, Optional, Tuple
 
-from mission.geo import project
+from mission.geo import project, reproject
 import numpy as np
 
 # Values from PX4's VehicleStatus and SensorGps messages
@@ -90,6 +94,9 @@ _STREAMING_STATES = (
 
 _PICKUP = 'pickup'
 _DELIVER = 'deliver'
+_RETURN = 'return'   # Back to the launch point after landing on the target
+# Over the launch point, wait this long at most to settle within align_radius before landing (s)
+_RETURN_SETTLE_TIME = 5.0
 
 
 @dataclass
@@ -129,6 +136,11 @@ class MissionConfig:
     warmup_time: float = 1.0           # Stream setpoints this long before offboard (s)
     command_interval: float = 1.0      # Resend an unanswered command after this (s)
     engage_timeout: float = 5.0        # Wait this long for PX4 to accept offboard (s)
+    # After landing on the target (end 'land'): open the claw, then arm again, fly back to
+    # where the pilot armed at cruise_height, and land there. Only after PX4 has landed and
+    # disarmed by itself: a pilot disarm or kill leaves the claw and the drone alone.
+    release_after_landing: bool = True
+    return_after_landing: bool = True
 
     # Pickup leg, flown only when the mission is given a pickup coordinate
     pickup_end: str = 'deliver'        # One of PICKUP_ENDINGS
@@ -261,6 +273,8 @@ class Mission:
         self._target_ne: Optional[np.ndarray] = None
         self._pickup_latlon = None if pickup_lat is None else (pickup_lat, pickup_lon)
         self._pickup_ne: Optional[np.ndarray] = None
+        self._launch_latlon: Optional[Tuple[float, float]] = None  # Where the pilot armed
+        self._launch_ne: Optional[np.ndarray] = None
         self._leg = _PICKUP if self.has_pickup else _DELIVER
         self._carrying = False      # The claw has closed on the box
         self._vehicle: Optional[VehicleState] = None
@@ -302,7 +316,12 @@ class Mission:
 
     @property
     def leg(self) -> str:
-        """Which leg is being flown: 'pickup' (to the box, through VERIFY) or 'deliver'."""
+        """
+        Return which leg is being flown.
+
+        'pickup' (to the box, through VERIFY), 'deliver' (to the target), or 'return' (back
+        to the launch point).
+        """
         return self._leg
 
     @property
@@ -427,6 +446,9 @@ class Mission:
         self._pad_down = float(v.position[2])
         self._yaw = v.heading
         self._setpoint = v.position.copy()
+        # Kept as latitude and longitude, like the coordinates, and turned into local
+        # coordinates when it's needed
+        self._launch_latlon = reproject(float(v.position[0]), float(v.position[1]), *v.ref_latlon)
         self._log(f'Target coordinate at local ({self._target_ne[0]:.1f}, '
                   f'{self._target_ne[1]:.1f}) m')
         if self.has_pickup:
@@ -503,8 +525,16 @@ class Mission:
         # The setpoint must have got there too, or HOLD and ACQUIRE would hold short of the
         # coordinate while it's still slowing down
         setpoint_there = np.array_equal(self._setpoint[:2], coordinate)
-        if setpoint_there and np.linalg.norm(v.position[:2] - coordinate) < cfg.arrive_radius:
-            self._enter(State.HOLD if self._end() == 'transit' else State.ACQUIRE)
+        error = float(np.linalg.norm(v.position[:2] - coordinate))
+        if setpoint_there and error < cfg.arrive_radius:
+            if self._leg != _RETURN:
+                self._enter(State.HOLD if self._end() == 'transit' else State.ACQUIRE)
+                return output
+            # PX4 lands wherever the drone is when it switches, so settle over the point first
+            if self._settle_start is None:
+                self._settle_start = v.time
+            if error < cfg.align_radius or v.time - self._settle_start > _RETURN_SETTLE_TIME:
+                self._enter(State.LAND, f'{error:.2f} m from the launch point')
         return output
 
     def _acquire(self, v: VehicleState) -> Output:
@@ -667,30 +697,42 @@ class Mission:
         return output
 
     def _land(self, v: VehicleState) -> Output:
-        if self.has_pickup and v.armed is None:
-            return Output()  # Status unknown: be sure it has landed before using the claw
+        cfg = self.config
+        acts_after = self.has_pickup or cfg.release_after_landing or cfg.return_after_landing
+        if acts_after and v.armed is None:
+            # Status unknown: be sure it has landed before using the claw or arming again
+            return Output()
         if not v.armed:
             return self._landed(v)
         return self._hand_over(v, NAV_STATE_AUTO_LAND, Command.LAND)
 
     def _landed(self, v: VehicleState) -> Output:
-        """PX4 has landed and disarmed: pick up or put down the box, or finish."""
+        """PX4 has landed and disarmed: pick up or put down the box, fly back, or finish."""
         cfg = self.config
         grip = self._leg == _PICKUP and cfg.pickup_end in ('grip', 'deliver')
-        release = self._leg == _DELIVER and self._carrying and cfg.end == 'land'
-        if (grip or release) and v.disarm_reason != DISARM_REASON_AUTO_LAND:
+        on_target = self._leg == _DELIVER and cfg.end == 'land'
+        release = on_target and (self._carrying or cfg.release_after_landing)
+        fly_back = on_target and cfg.return_after_landing
+        if (grip or release or fly_back) and v.disarm_reason != DISARM_REASON_AUTO_LAND:
             # The pilot disarmed or killed it, or PX4 did for another reason: never use
             # the claw or arm again after that
             self._enter(State.DONE, 'disarmed, but not by PX4 after landing (reason '
                         f'{v.disarm_reason}): leaving the claw and the drone alone')
             return Output()
+        # PX4's mode now (land): arming again stops if the pilot switches away from it
+        self._rearm_nav_state = v.nav_state
         if grip:
             self._enter(State.GRIP, 'landed on the box and disarmed')
             return self._grip(v)
         if release:
             self._enter(State.RELEASE, 'landed on the target and disarmed')
             return self._release(v)
-        self._enter(State.DONE, 'landed and disarmed')
+        if fly_back:
+            return self._start_return(v, 'landed on the target and disarmed')
+        if self._leg == _RETURN:
+            self._enter(State.DONE, 'landed back at the launch point and disarmed')
+        else:
+            self._enter(State.DONE, 'landed and disarmed')
         return Output()
 
     def _grip(self, v: VehicleState) -> Output:
@@ -715,11 +757,23 @@ class Mission:
         """Take off again from where the drone sits, measuring heights from there."""
         self._engaged = False
         self._rearm_offboard_seen = False
-        self._rearm_nav_state = v.nav_state  # Land mode, from the landing
         self._pad_down = float(v.position[2])
         self._setpoint = v.position.copy()
         self._streaming_since = v.time
         self._enter(State.REARM, reason)
+
+    def _start_return(self, v: VehicleState, reason: str) -> Output:
+        """Arm again where the drone sits, to fly back to where the pilot armed."""
+        if v.position is None or v.ref_latlon is None:
+            self._enter(State.DONE, f'{reason}; not flying back: PX4 has no position')
+            return Output()
+        self._launch_ne = np.array(project(*self._launch_latlon, *v.ref_latlon))
+        distance = float(np.linalg.norm(self._launch_ne - v.position[:2]))
+        self._leg = _RETURN
+        self._retries = 0
+        self._start_rearm(v, f'{reason}; arming again to fly back to the launch point, '
+                          f'{distance:.0f} m away')
+        return Output()
 
     def _rearm(self, v: VehicleState) -> Output:
         """Stream setpoints, switch to offboard, then arm: the drone arms itself."""
@@ -727,6 +781,9 @@ class Mission:
         if v.armed and v.nav_state == NAV_STATE_OFFBOARD:
             self._engaged = True
             self._log('Armed in offboard: climbing')
+            if self._leg == _RETURN:
+                self._enter(State.TAKEOFF, 'climbing to fly back to the launch point')
+                return self._takeoff(v)
             self._enter(State.VERIFY)
             return self._verify(v)
         # Never fight the pilot or PX4 for the drone
@@ -744,7 +801,9 @@ class Mission:
                         'no more setpoints or commands')
             return Output()
         if v.time - self._state_start > 2.0 * self.config.engage_timeout:
-            self._enter(State.DONE, 'PX4 would not switch to offboard and arm; still on the box')
+            where = 'box' if self._leg == _PICKUP else 'target'
+            self._enter(
+                State.DONE, f'PX4 would not switch to offboard and arm; still on the {where}')
             return Output()
         if v.time - self._streaming_since >= self.config.warmup_time:
             self._send(output, Command.ARM if v.nav_state == NAV_STATE_OFFBOARD
@@ -795,15 +854,21 @@ class Mission:
             self._enter(State.OVERRIDDEN, 'armed (or status lost) while opening the claw')
             return Output()
         if v.gripper == GRIPPER_OPEN:
+            reason = 'box released' if self._carrying else 'claw open'
             self._carrying = False
-            self._enter(State.DONE, 'box released')
-            return Output()
+            return self._released(v, reason)
         if v.time - self._state_start > self.config.gripper_timeout:
-            self._enter(State.DONE, 'the claw did not open; check the gripper')
-            return Output()
+            return self._released(v, 'the claw did not open; check the gripper')
         output = Output()
         self._send(output, Command.RELEASE)
         return output
+
+    def _released(self, v: VehicleState, reason: str) -> Output:
+        """After opening the claw (or giving up on it): fly back, or finish."""
+        if self.config.return_after_landing:
+            return self._start_return(v, reason)
+        self._enter(State.DONE, reason)
+        return Output()
 
     def _rtl(self, v: VehicleState) -> Output:
         return self._hand_over(v, NAV_STATE_AUTO_RTL, Command.RTL)
@@ -849,9 +914,13 @@ class Mission:
     # Per leg
 
     def _leg_coordinate(self) -> np.ndarray:
+        if self._leg == _RETURN:
+            return self._launch_ne
         return self._pickup_ne if self._leg == _PICKUP else self._target_ne
 
     def _leg_estimate(self, v: VehicleState) -> Optional[TargetInfo]:
+        if self._leg == _RETURN:
+            return None  # Nothing to look for on the way back
         return v.pickup_target if self._leg == _PICKUP else v.target
 
     def _cruise_height(self) -> float:
