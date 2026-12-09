@@ -134,7 +134,7 @@ Error budget at 15 m (every term shrinks as the drone descends):
 | TAKEOFF | Stream setpoints, switch to Offboard, arm, climb to 12 m | Altitude reached |
 | TRANSIT | Fly to the target coordinate at 12 m, slowing at 1 m/s² over the last few meters (`transit_decel`) so stopping doesn't tilt the target out of view | Within 1 m of the coordinate, with the setpoint there |
 | ACQUIRE | Hover until the estimate is valid | Valid → ALIGN; 20 s timeout → ABORT |
-| ALIGN | Move over the estimate | Horizontal error < 0.3 m |
+| ALIGN | Move the claw over the estimate, slowing as it arrives | Within 0.3 m for 1 s |
 | DESCEND | Descend at 1 m/s to 4 m, then 0.5 m/s, tracking the estimate | < 0.8 m by the center dot (2 m by PX4's height without it) → LAND; target lost > 1 s below 2 m → LAND (sightings reach the mission 0.3–0.5 s after the image; no estimate at all for 2 s counts as lost too); error > 1 m → pause and re-align |
 | LAND | `VEHICLE_CMD_NAV_LAND`: PX4 lands in place and disarms | Disarmed |
 | ABORT | Target lost > 2 s (above 2 m in DESCEND) or fault: hold, climb to 12 m, retry once; then RTL | |
@@ -148,12 +148,15 @@ After landing on the target (`end` land), unless turned off (`release_after_land
 | TAKEOFF, TRANSIT | Climb to 12 m, fly to the launch point (leg `return`: no detector runs) | Within 0.3 m, or 5 s after getting there → LAND |
 | LAND | PX4 lands in place and disarms | DONE |
 
-With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it), turning so the jaws close across the box's short side (if `gripper_jaw_axis_deg` is set), and settling at 0.4 m by the box's size until the claw is within 5 cm and 5° of square. Then FINAL steers down at 0.2 m/s in offboard, holding the box's position once the camera loses it, and hands over to PX4's land mode 5 cm above the landing (or as soon as it stops coming down): on 12/6 land mode drifted 18 cm when given the last 0.4 m. Without the box's height (1.5 m by PX4's height) PX4 lands from there. Then:
+With a pickup coordinate, a pickup leg comes first: the same states at 6 m over the box (the claw, not the IMU, goes over it, as it does over the target), turning so the jaws close across the box's short side (if `gripper_jaw_axis_deg` is set). The descent slows over the last 1.25 m and waits at 0.4 m by the box's size until the claw has stayed within 5 cm and 5° of square for 1 s (10 s at most). Then FINAL steers down at 0.2 m/s in offboard, holding the box's position once the camera loses it, and hands over to PX4's land mode 5 cm above the landing (or as soon as it stops coming down): on 12/6 land mode drifted 18 cm when given the last 0.4 m. Without the box's height (1.5 m by PX4's height) PX4 lands from there.
+
+The wind is why the last half meter is slow and careful. On 12/6 all three pickups missed, by 0.15–0.57 m: the drone leaned 5–8° into the wind, the wind faded below half a meter, and the lean carried it 0.2–0.4 m upwind in about 2 s while the mission kept going down. PX4 needs 4–5 s to stop such a slide and come back. So FINAL stops coming down whenever the claw is more than 5 cm off, until it's back within 2.5 cm (20 s in total), and the claw only closes if the drone landed within 10 cm of the box. Then:
 
 | State | Action | Exit |
 |---|---|---|
-| GRIP | Landed and disarmed by PX4: close the claw | Claw closed → REARM; any other disarm → DONE |
+| GRIP | Landed and disarmed by PX4, within 10 cm of the box: close the claw | Claw closed → REARM; any other disarm → DONE |
 | REARM | Stream setpoints, switch to Offboard, arm | Armed in offboard → VERIFY; mode change → OVERRIDDEN |
+| REARM, TAKEOFF | Landed farther off: leave the claw open, arm, climb back to 6 m over the box (once) | At 6 m → ACQUIRE and the same landing; out of retries → DONE on the ground |
 | VERIFY | Climb to 2 m, watch the GCP for 3 s | GCP seen empty → TAKEOFF to 12 m and the usual landing, RELEASE and return; box still there → land on it again (once); GCP not seen → go on |
 
 Safety: the safety pilot can switch to Position mode at any time. Setpoints and heartbeat at ≥ 20 Hz. PX4 params: offboard-loss failsafe (`COM_OF_LOSS_T`, `COM_OBL_RC_ACT`), geofence (`GF_MAX_VER_DIST` = 15 m, horizontal limit), velocity limits.

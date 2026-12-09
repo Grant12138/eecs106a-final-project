@@ -46,6 +46,11 @@ class SimVehicle:
 
     Like PX4, home is where it last armed (by command; the test's arming leaves it at the
     pad), and RTL flies there.
+
+    With wind, the drone leans into it, as PX4 does, and holds its place once the lean has
+    caught up, which takes wind_response seconds. The wind fades toward the ground, below
+    wind_layer: a drone coming down fast is still leaning too much there and slides upwind,
+    and one lifting off isn't leaning yet and slides downwind, as on 12/6.
     """
 
     def __init__(self, target=(20.0, 5.0), pad_down=0.05, seed=0, pickup=None):
@@ -101,8 +106,19 @@ class SimVehicle:
         # as on 12/6
         self.land_drift = np.zeros(2)
         self.box_height_error = 0.0     # The box's size puts the landed position this much lower
+        self.box_size_ok = True         # False: the box's size doesn't give the height
         self._last_target = None
         self._last_pickup_target = None
+
+        # Wind: how fast it carries the drone (north, east, m/s) while PX4 isn't leaning
+        # into it at all
+        self.wind = np.zeros(2)
+        self.wind_layer = 0.6           # It fades below this height (m)...
+        self.wind_at_ground = 0.2       # ...to this share of its strength at the ground
+        self.wind_response = 1.5        # PX4's lean catches up with a change in this long (s)
+        self._lean = 0.0                # Share of the full wind PX4 is leaning against
+        self._blown = np.zeros(2)       # How far the wind has it from where PX4's land mode holds
+        self.max_slide = 0.0            # Farthest from its setpoint in offboard, below 1 m (m)
 
     def height(self):
         return self.pad[2] - self.position[2]
@@ -146,7 +162,7 @@ class SimVehicle:
             self._pickup_sightings += 1
             self._pickup_last = self.time
             self._pickup_sighting = PickupSighting(self.time, box=self.box is not None)
-            if self.box is not None and self.height() < 2.5:
+            if self.box is not None and self.box_size_ok and self.height() < 2.5:
                 self._pickup_landed_down = (
                     self.pad[2] + self.px4_down_error + self.box_height_error)
         target = None
@@ -196,6 +212,9 @@ class SimVehicle:
             if self.nav_state == NAV_STATE_OFFBOARD and self.setpoint is not None:
                 self._fly_to(self.setpoint, dt)
                 self._turn_to(self.yaw_setpoint, dt)
+                if 0.01 < self.height() < 1.0:
+                    self.max_slide = max(self.max_slide, float(
+                        np.linalg.norm(self.position[:2] - self.setpoint[:2])))
             elif self.nav_state == NAV_STATE_AUTO_LAND:
                 self._descend(dt)
             elif self.nav_state == NAV_STATE_AUTO_RTL:
@@ -204,8 +223,27 @@ class SimVehicle:
                     self._fly_to(home, dt)
                 else:
                     self._descend(dt)
+        self._blow(dt)
         self.max_height = max(self.max_height, self.height())
         self.time += dt
+
+    def _blow(self, dt):
+        """Move the drone by whatever wind PX4's lean isn't cancelling."""
+        if not self.armed or self.height() < 0.01:
+            self._lean = 0.0  # On the ground: nothing to lean against, and PX4 starts over
+            self._blown = np.zeros(2)
+            return
+        share = min(1.0, self.height() / self.wind_layer)
+        strength = self.wind_at_ground + (1.0 - self.wind_at_ground) * share
+        self._lean += (strength - self._lean) * min(1.0, dt / self.wind_response)
+        push = self.wind * (strength - self._lean) * dt
+        if self.nav_state == NAV_STATE_OFFBOARD:
+            self._blown = np.zeros(2)  # _fly_to pulls it back toward the setpoint
+        else:
+            # PX4's land mode holds the place it took over at, about as firmly
+            push -= self._blown * min(1.0, dt / 0.5)
+            self._blown += push
+        self.position[:2] += push
 
     def _move_claw(self, closed):
         self.gripper = GRIPPER_CLOSED if closed else GRIPPER_OPEN

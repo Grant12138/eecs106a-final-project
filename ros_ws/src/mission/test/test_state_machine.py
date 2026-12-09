@@ -366,3 +366,46 @@ def test_slows_down_before_reaching_the_coordinate(transit_decel, slow):
     assert (speed < 1.0) == slow
     run(mission, sim, 300, until=lambda: mission.state == State.DONE)
     assert states_visited(mission)[-2:] == ['LAND', 'DONE']
+
+
+@pytest.mark.parametrize('settle_time, decel, stopped', [(1.0, 0.5, True), (0.0, 0.0, False)])
+def test_stops_over_the_target_before_descending(settle_time, decel, stopped):
+    # 12/6: the descents began as the drone came within 0.3 m at over 1 m/s, and it flew
+    # 0.5-0.75 m past
+    mission, sim = make(align_settle_time=settle_time, align_decel=decel)
+    arm(sim)
+    before = sim.position.copy()
+    while mission.state != State.DESCEND:
+        before = sim.position.copy()
+        sim.apply(mission.step(sim.state()), DT)
+    speed = np.linalg.norm(sim.position[:2] - before[:2]) / DT
+    assert (speed < 0.2) == stopped
+    run(mission, sim, 120, until=lambda: mission.state == State.DONE)
+    assert np.linalg.norm(sim.position[:2] - sim.target) < 0.3
+
+
+def test_descends_anyway_if_gusts_never_let_it_stay_over_the_target():
+    mission, sim = make()
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.ALIGN)
+    started = sim.time
+    steps = 0
+    while mission.state == State.ALIGN and sim.time - started < 30:
+        if steps % 12 == 0:   # A shove every 0.6 s: back within 0.3 m, but never for 1 s
+            sim.position[:2] = sim.target + np.array([0.5, 0.0])
+        sim.apply(mission.step(sim.state()), DT)
+        steps += 1
+    assert mission.state == State.DESCEND
+    assert 10.0 < sim.time - started < 11.5
+
+
+@pytest.mark.parametrize('offset', [(-0.1, 0.0), (0.15, -0.05)])
+def test_lands_the_claw_not_the_reference_point_on_the_target(offset):
+    # Without a pickup too: the claw is what lets go of the box
+    mission, sim = make(gripper_offset=offset)
+    sim.gripper_offset = np.array(offset)
+    arm(sim)
+    run(mission, sim, 120, until=lambda: mission.state == State.DONE)
+    assert states_visited(mission)[-2:] == ['LAND', 'DONE']
+    assert np.linalg.norm(sim.claw() - sim.target) < 0.05
+    assert np.linalg.norm(sim.position[:2] - sim.target) > 0.08

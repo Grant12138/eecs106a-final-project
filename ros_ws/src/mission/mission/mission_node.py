@@ -136,12 +136,16 @@ class MissionNode(Node):
                 then.append('arms again, flies back to where the pilot armed, and lands there')
             self.get_logger().info(
                 f'After landing on the target, it {" then ".join(then)}. Stay clear of it.')
+        forward, right = config.gripper_offset
         if has_pickup:
-            forward, right = config.gripper_offset
             self.get_logger().info(
                 f'Pickup first, at {pickup_lat:.7f}, {pickup_lon:.7f}; pickup ending: '
                 f'{config.pickup_end}; search height {config.pickup_height} m; claw '
                 f'{forward:+.3f} m forward, {right:+.3f} m right of the reference point.')
+        elif forward or right:
+            self.get_logger().info(
+                f'The claw, {forward:+.3f} m forward, {right:+.3f} m right of the reference '
+                'point, is what lands on the center of the target.')
 
     def _param(self, name, default):
         """Declare a parameter that accepts ints for floats (e.g. 12 for 12.0)."""

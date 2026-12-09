@@ -40,7 +40,8 @@ mission:
     # launch command), the drone picks up the box first, then delivers it to the target.
     # pickup_lat: 0.0
     # pickup_lon: 0.0
-    # TODO measure: the claw's center from the IMU, as forward, right (m)
+    # TODO measure: the claw's center from the IMU, as forward, right (m). Used on every
+    # flight, with a pickup or without: the claw, not the IMU, lands on the target's center.
     gripper_offset: [-0.09814, 0.0]
     # TODO measure: which way the claw's jaws close, degrees clockwise from the nose (0: front
     # to back, 90: side to side). Set, the drone turns over the box so they close across its
@@ -50,7 +51,8 @@ mission:
     # Hand over to PX4's landing below this, measured by the box's size (m). Keep it high
     # enough that the box is still in view: see RUNNING.md, Pickup.
     pickup_land_height: 0.4
-    pickup_land_radius: 0.05    # Claw within this of the box before handing over (m)
+    pickup_land_radius: 0.05    # Claw within this of the box before going on down (m)
+    # More pickup settings, with their defaults, are in RUNNING.md, Pickup.
     # How far the pickup goes is the launch file's `pickup_end` argument, not set here.
 
 pickup_detector:

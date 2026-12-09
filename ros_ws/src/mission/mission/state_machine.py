@@ -97,6 +97,20 @@ _DELIVER = 'deliver'
 _RETURN = 'return'   # Back to the launch point after landing on the target
 # Over the launch point, wait this long at most to settle within align_radius before landing (s)
 _RETURN_SETTLE_TIME = 5.0
+# When slowing toward a point, never slower than this, so the setpoint doesn't creep for ever
+# over the last centimeters: sideways and downward (m/s)
+_MIN_ALIGN_SPEED = 0.2
+_MIN_DESCENT_SPEED = 0.1
+# After this long in ALIGN (s), descend as soon as the drone is within align_radius, without
+# waiting for it to stay there: in gusts it might never
+_ALIGN_PATIENCE = 10.0
+# Slowing toward the height where it waits over the box, aim this far below it (m): the
+# wait starts once the drone is under that height, and it must get there
+_HOLD_UNDERSHOOT = 0.1
+# FINAL takes the drone to be resting on something if it hasn't come down this much (m)...
+_FINAL_PROGRESS = 0.02
+# ...in this long (s) at a pickup_final_speed of 0.2 m/s, and in proportion longer if slower
+_FINAL_STALL_TIME = 1.0
 
 
 @dataclass
@@ -111,6 +125,12 @@ class MissionConfig:
     # to swing the target out of the detector's reach. 0: full speed until there.
     transit_decel: float = 1.0
     align_speed: float = 1.0           # m/s
+    # Slow down approaching the point over the target at this rate (m/s^2), instead of
+    # stopping the setpoint dead: the drone flew 0.5-0.75 m past it (12/6). 0: full speed.
+    align_decel: float = 0.5
+    # Only start descending once the drone has stayed within align_radius this long (s), so
+    # it has stopped and isn't just passing through. 0: as soon as it's within the radius.
+    align_settle_time: float = 1.0
     descent_speed: float = 1.0         # m/s above slow_below_height
     slow_descent_speed: float = 0.5    # m/s below slow_below_height
     slow_below_height: float = 4.0     # m
@@ -150,15 +170,31 @@ class MissionConfig:
     # in the camera's view here; see RUNNING.md for working it out.
     pickup_land_height: float = 0.4
     pickup_land_height_without_size: float = 1.5  # Same, if the box hasn't given the height
+    # Slow the descent toward that height at this rate (m/s^2), so the drone arrives at about
+    # 0.1 m/s instead of braking from slow_descent_speed, which sank it 0.2 m past (12/6).
+    # 0: slow_descent_speed all the way.
+    pickup_hold_decel: float = 0.1
     pickup_land_radius: float = 0.05   # Claw within this of the box before going on (m)
-    pickup_settle_timeout: float = 5.0  # Go on anyway after waiting this long (s)
+    # And it must stay there, square to the box, this long (s): it has stopped, and isn't
+    # just passing through. 0: go on the moment it's there.
+    pickup_settle_time: float = 1.0
+    # Go on anyway after waiting this long at that height (s). PX4 takes 4-5 s to stop a
+    # slide in the wind and come back (12/6).
+    pickup_settle_timeout: float = 10.0
     # From pickup_land_height, keep steering in offboard and come down this slowly (m/s),
     # holding the box's last position once the camera loses it, instead of handing PX4's land
     # mode that stretch: it drifted 18 cm in the last 0.4 m (12/6). 0: hand over there.
     pickup_final_speed: float = 0.2
+    # On that stretch, stop coming down while the claw is more than pickup_land_radius from
+    # the box, until it's back within half of that, for this long in total (s); then go down
+    # anyway. 0: never stop.
+    pickup_final_wait: float = 20.0
     # Then hand over to PX4's land mode this high above the landed position (m): it touches
     # down and disarms by itself, which the claw waits for
     pickup_handover_height: float = 0.05
+    # Landed farther than this from the box (m), by PX4's position, the claw can't have it:
+    # don't close it; take off and try again instead (max_pickup_retries). 0: always close.
+    pickup_grip_radius: float = 0.1
     # Claw's position from the reference point (PX4's, the IMU): forward, right (m). The
     # mission puts the claw, not the reference point, over the box and over the target.
     gripper_offset: Tuple[float, float] = (0.0, 0.0)
@@ -296,11 +332,17 @@ class Mission:
         self._pickup_retries = 0
         self._rearm_offboard_seen = False
         self._rearm_nav_state = 0
-        self._settle_start: Optional[float] = None
+        self._go_around = False     # Taking off again to retry, after landing off the box
+        self._aligned_since: Optional[float] = None       # Within align_radius since then
+        self._settle_start: Optional[float] = None        # Waiting over the box since then
+        self._settle_height = 0.0                         # The height that wait is at
+        self._steady_since: Optional[float] = None        # Claw over the box since then
         self._final_box: Optional[np.ndarray] = None      # Box position held for FINAL
         self._final_landed_down = 0.0
         self._final_lowest = math.inf                     # Lowest height reached in FINAL
         self._final_progress_time = 0.0                   # When that last dropped
+        self._final_waited = 0.0                          # FINAL's time stopped, off the box
+        self._final_stopped = False                       # FINAL is stopped now
         self._verify_start: Optional[float] = None
         self._verify_counts = [0, 0]  # Frames since _verify_start: GCP or box, box
         self._last_sighting = -math.inf
@@ -506,7 +548,12 @@ class Mission:
         output = self._move(goal_height=cruise_height, speed_z=self.config.climb_speed)
         self._open_claw_for_pickup(output, v)
         if self._height(v) >= cruise_height - 0.3:
-            self._enter(State.TRANSIT)
+            if self._go_around:
+                # It took off from beside the box: look from here, not from its coordinate
+                self._go_around = False
+                self._enter(State.ACQUIRE, 'over the box again')
+            else:
+                self._enter(State.TRANSIT)
         return output
 
     def _transit(self, v: VehicleState) -> Output:
@@ -553,10 +600,25 @@ class Mission:
         if target is None:
             self._enter(State.ABORT, 'target lost')
             return self._abort(v)
+        cfg = self.config
         aim = self._aim(target)
-        output = self._move(goal_xy=aim, speed_xy=self.config.align_speed)
+        speed = cfg.align_speed
+        if cfg.align_decel > 0.0:
+            # Slow enough to stop over the target at align_decel, as in TRANSIT
+            remaining = float(np.linalg.norm(aim - self._setpoint[:2]))
+            speed = min(
+                speed, max(math.sqrt(2.0 * cfg.align_decel * remaining), _MIN_ALIGN_SPEED))
+        output = self._move(goal_xy=aim, speed_xy=speed)
         claw_open = self._open_claw_for_pickup(output, v)
-        if np.linalg.norm(v.position[:2] - aim) < self.config.align_radius:
+        # Over the target and stopped there, not flying through: it has stayed a while
+        if np.linalg.norm(v.position[:2] - aim) >= cfg.align_radius:
+            self._aligned_since = None
+        elif self._aligned_since is None:
+            self._aligned_since = v.time
+        settle_time = cfg.align_settle_time
+        if v.time - self._state_start > _ALIGN_PATIENCE:
+            settle_time = 0.0
+        if self._aligned_since is not None and v.time - self._aligned_since >= settle_time:
             if self._end() == 'align':
                 self._enter(State.HOLD)
             elif claw_open:
@@ -583,11 +645,28 @@ class Mission:
             if estimate is not None and estimate.landed_down is not None:
                 height, land_height = estimate.landed_down - float(v.position[2]), cfg.land_height
 
+        # Waiting over the box already? Then it still is if it bobs back above that height.
+        # The wait starts over when the box's size first gives the height: that moves it from
+        # pickup_land_height_without_size down to pickup_land_height.
+        waiting = self._settle_start is not None and self._settle_height == land_height
+        # With the box's height, the mission steers the rest of the way down (FINAL); without
+        # it, the height isn't known well enough to come that low, so PX4 lands from here
+        steers_down = (pickup and land_height == cfg.pickup_land_height
+                       and cfg.pickup_final_speed > 0.0)
+
         committed = end == 'land' and height < cfg.commit_height
         target = self._target_seen(
             v, cfg.commit_lost_timeout if committed else cfg.target_lost_timeout)
         if target is None:
             if committed:
+                # Waiting over the box, a slide can take it out of view (12/6, 14:49). It
+                # hasn't moved: FINAL steers down on its last position, where PX4's land mode
+                # would land wherever the drone has slid to.
+                box = None if estimate is None else np.array([estimate.north, estimate.east])
+                if waiting and steers_down and box is not None and np.all(np.isfinite(box)):
+                    self._start_final(v, box, estimate.landed_down, height, 'lost sight of the '
+                                      f'box at {height:.2f} m: steering down on where it was')
+                    return self._final(v)
                 self._enter(State.LAND, f'target lost at {height:.1f} m')
                 return self._land(v)
             self._enter(State.ABORT, 'target lost')
@@ -604,47 +683,71 @@ class Mission:
             self._paused = True
             self._log(f'{error:.1f} m off the target: holding height to re-align')
 
-        # Over the box, only hand over to PX4 once the claw is right above it, and square to
-        # it if the mission turns it
+        # Over the box, only go on down once the claw is right above it, and square to it if
+        # the mission turns it, and has stayed so for a while: stopped, not passing through
         settling = False
-        if pickup and end == 'land' and height < land_height:
-            if self._settle_start is None:
+        at_hold = pickup and end == 'land' and (height < land_height or waiting)
+        if at_hold:
+            if not waiting:
                 self._settle_start = v.time
+                self._settle_height = land_height
+                self._steady_since = None
             waited = v.time - self._settle_start
             twist = self._box_yaw_error(v.heading, v)
             twisted = twist is not None and abs(twist) > math.radians(cfg.pickup_yaw_tolerance_deg)
             off = error > cfg.pickup_land_radius or twisted
-            settling = off and waited < cfg.pickup_settle_timeout
+            if off:
+                self._steady_since = None
+            elif self._steady_since is None:
+                self._steady_since = v.time
+            steady = (self._steady_since is not None
+                      and v.time - self._steady_since >= cfg.pickup_settle_time)
+            settling = not steady and waited < cfg.pickup_settle_timeout
             if off and not settling:
                 turned = '' if twist is None else f' and {abs(math.degrees(twist)):.0f} deg'
                 self._log(f'Still {error:.2f} m{turned} off the box after {waited:.0f} s: '
                           'going down anyway')
 
+        # Coming down to wait over the box, slow down on the way instead of braking there
+        easing = pickup and end == 'land' and cfg.pickup_hold_decel > 0.0
         goal_height = None
         if settling:
             goal_height = land_height + self._height(v) - height  # Wait here
         # Don't let the height setpoint run more than 1 m ahead of the drone
         elif not self._paused and self._setpoint[2] - v.position[2] < 1.0:
-            goal_height = hold_height if end == 'descend' else land_height - 0.5
+            goal_height = land_height - (_HOLD_UNDERSHOOT if easing else 0.5)
+            if end == 'descend':
+                goal_height = hold_height
             goal_height += self._height(v) - height  # _move measures from the pad
         speed_z = cfg.descent_speed if height > cfg.slow_below_height else cfg.slow_descent_speed
+        if easing:
+            above = max(height - land_height, 0.0)
+            speed_z = min(speed_z, max(
+                math.sqrt(2.0 * cfg.pickup_hold_decel * above), _MIN_DESCENT_SPEED))
         output = self._move(
             goal_xy=aim, speed_xy=cfg.align_speed, goal_height=goal_height, speed_z=speed_z)
 
         if end == 'descend' and height <= hold_height + 0.2:
             self._enter(State.HOLD)
-        elif end == 'land' and height < land_height and not settling:
-            # With the box's height, steer the rest of the way down; without it, the height
-            # isn't known well enough to come that low, so PX4 lands from here
-            if pickup and land_height == cfg.pickup_land_height and cfg.pickup_final_speed > 0.0:
-                self._final_box = target.copy()
-                self._final_landed_down = estimate.landed_down
-                self._final_lowest = height
-                self._final_progress_time = v.time
-                self._enter(State.FINAL, f'claw over the box at {height:.2f} m')
+        elif end == 'land' and (at_hold if pickup else height < land_height) and not settling:
+            if steers_down:
+                self._start_final(v, target, estimate.landed_down, height,
+                                  f'claw over the box at {height:.2f} m')
             else:
                 self._enter(State.LAND)
         return output
+
+    def _start_final(
+        self, v: VehicleState, box: np.ndarray, landed_down: float, height: float, reason: str
+    ) -> None:
+        """Go on to FINAL, holding the box's position (north, east) from here on."""
+        self._final_box = box.copy()
+        self._final_landed_down = landed_down
+        self._final_lowest = height
+        self._final_progress_time = v.time
+        self._final_waited = 0.0
+        self._final_stopped = False
+        self._enter(State.FINAL, reason)
 
     def _final(self, v: VehicleState) -> Output:
         """
@@ -654,24 +757,48 @@ class Mission:
         position from the start of FINAL is held: a lost target is expected here, not a reason
         to stop. Hands over at pickup_handover_height above the landed position, or as soon as
         the drone stops coming down (it's already resting on something).
+
+        It only comes down while the claw is over the box. If the drone slides off, as the
+        wind made it below half a meter (12/6), it stops coming down until PX4 has brought it
+        back, for pickup_final_wait in total; after that it goes down anyway.
         """
         cfg = self.config
         height = self._final_landed_down - float(v.position[2])
-        if height < self._final_lowest - 0.02:
+        if height < self._final_lowest - _FINAL_PROGRESS:
             self._final_lowest = height
             self._final_progress_time = v.time
         if height <= cfg.pickup_handover_height:
             self._enter(State.LAND, f'{height:.2f} m above the landing')
             return self._land(v)
-        if v.time - self._final_progress_time > 1.0:
-            self._enter(State.LAND, f'stopped coming down at {height:.2f} m')
-            return self._land(v)
 
         self._turn_to_box(v)
+        aim = self._aim(self._final_box)
+        error = float(np.linalg.norm(v.position[:2] - aim))
+        # Once stopped, wait until it's well back inside before going on: otherwise it would
+        # come down the whole way at the edge of the radius
+        radius = cfg.pickup_land_radius * (0.5 if self._final_stopped else 1.0)
+        if error > radius and self._final_waited < cfg.pickup_final_wait:
+            if not self._final_stopped:
+                # Stop where the drone is: the setpoint runs a little ahead of it, below
+                self._final_stopped = True
+                self._setpoint[2] = min(self._setpoint[2], float(v.position[2]))
+            self._final_waited += self._dt
+            self._final_progress_time = v.time  # Stopped on purpose, not resting on something
+            if self._final_waited >= cfg.pickup_final_wait:
+                self._log(f'Still {error:.2f} m off the box after stopping for '
+                          f'{cfg.pickup_final_wait:g} s on the way down: going down anyway')
+            return self._move(goal_xy=aim, speed_xy=cfg.align_speed)
+        self._final_stopped = False
+
+        # A slower descent takes longer to show: the same margin at any speed
+        stall_time = _FINAL_STALL_TIME * max(1.0, 0.2 / cfg.pickup_final_speed)
+        if v.time - self._final_progress_time > stall_time:
+            self._enter(State.LAND, f'stopped coming down at {height:.2f} m')
+            return self._land(v)
         # Aim below the handover height, so the setpoint keeps coming down at the final speed
         goal_height = cfg.pickup_handover_height - 0.2 + self._height(v) - height
         return self._move(
-            goal_xy=self._aim(self._final_box), speed_xy=cfg.align_speed,
+            goal_xy=aim, speed_xy=cfg.align_speed,
             goal_height=goal_height, speed_z=cfg.pickup_final_speed)
 
     def _hold_state(self, v: VehicleState) -> Output:
@@ -722,6 +849,9 @@ class Mission:
         # PX4's mode now (land): arming again stops if the pilot switches away from it
         self._rearm_nav_state = v.nav_state
         if grip:
+            miss = self._claw_miss(v)
+            if miss is not None and 0.0 < cfg.pickup_grip_radius < miss:
+                return self._missed_box(v, miss)
             self._enter(State.GRIP, 'landed on the box and disarmed')
             return self._grip(v)
         if release:
@@ -753,10 +883,43 @@ class Mission:
         self._send(output, Command.GRIP)
         return output
 
+    def _claw_miss(self, v: VehicleState) -> Optional[float]:
+        """
+        Return how far the claw has landed from the box (m), by PX4's position.
+
+        The box is where FINAL held it; if PX4 landed from higher up, where the estimate has
+        it. None if either position is unknown.
+        """
+        box = self._final_box
+        if box is None and v.pickup_target is not None:
+            box = np.array([v.pickup_target.north, v.pickup_target.east])
+        if box is None or v.position is None or not np.all(np.isfinite(box)):
+            return None
+        # The drone's real heading, not the setpoint's: touching down turns it a few degrees
+        claw = v.position[:2] + self._claw_offset(v.heading)
+        return float(np.linalg.norm(claw - box))
+
+    def _missed_box(self, v: VehicleState, miss: float) -> Output:
+        """Landed too far from the box for the claw to have it: take off and try again."""
+        cfg = self.config
+        if cfg.pickup_end == 'deliver' and self._pickup_retries < cfg.max_pickup_retries:
+            self._pickup_retries += 1
+            self._go_around = True
+            self._retries = 0
+            self._start_rearm(
+                v, f'landed {miss:.2f} m from the box, too far to grip it: taking off to try '
+                f'again (retry {self._pickup_retries} of {cfg.max_pickup_retries})')
+        else:
+            retries = ', out of retries' if cfg.pickup_end == 'deliver' else ''
+            self._enter(State.DONE, f'landed {miss:.2f} m from the box, too far to grip '
+                        f'it{retries}: leaving the claw open and the drone on the ground')
+        return Output()
+
     def _start_rearm(self, v: VehicleState, reason: str) -> None:
         """Take off again from where the drone sits, measuring heights from there."""
         self._engaged = False
         self._rearm_offboard_seen = False
+        self._final_box = None
         self._pad_down = float(v.position[2])
         self._setpoint = v.position.copy()
         self._streaming_since = v.time
@@ -783,6 +946,9 @@ class Mission:
             self._log('Armed in offboard: climbing')
             if self._leg == _RETURN:
                 self._enter(State.TAKEOFF, 'climbing to fly back to the launch point')
+                return self._takeoff(v)
+            if self._go_around:
+                self._enter(State.TAKEOFF, 'climbing to come down on the box again')
                 return self._takeoff(v)
             self._enter(State.VERIFY)
             return self._verify(v)
@@ -895,7 +1061,9 @@ class Mission:
         self._state_start = self._time
         self._mode_reached = False
         self._paused = False
+        self._aligned_since = None
         self._settle_start = None
+        self._steady_since = None
         self._verify_start = None
         self._last_sent.clear()
 
@@ -932,13 +1100,19 @@ class Mission:
             return self.config.end
         return 'land' if self.config.pickup_end in ('grip', 'deliver') else self.config.pickup_end
 
-    def _aim(self, target: np.ndarray) -> np.ndarray:
-        """Where the reference point goes to put the claw over target (north, east)."""
-        if not self.has_pickup:
-            return target
+    def _claw_offset(self, yaw: float) -> np.ndarray:
+        """Return the claw's position from the reference point (north, east) at a heading."""
         forward, right = self.config.gripper_offset
-        c, s = math.cos(self._yaw), math.sin(self._yaw)
-        return target - np.array([forward * c - right * s, forward * s + right * c])
+        c, s = math.cos(yaw), math.sin(yaw)
+        return np.array([forward * c - right * s, forward * s + right * c])
+
+    def _aim(self, target: np.ndarray) -> np.ndarray:
+        """
+        Where the reference point goes to put the claw over target (north, east).
+
+        On every flight, with a pickup or without: the claw lands on the bullseye's center too.
+        """
+        return target - self._claw_offset(self._yaw)
 
     def _box_yaw_error(self, heading: float, v: VehicleState) -> Optional[float]:
         """

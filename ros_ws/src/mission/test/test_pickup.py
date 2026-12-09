@@ -400,18 +400,19 @@ def test_an_estimator_that_stays_silent_still_loses_the_target():
 
 # The last stretch: on 12/6 PX4's land mode slid the claw 18 cm in its last 0.4 m
 
-@pytest.mark.parametrize('final_speed, picked_up', [(0.2, True), (0.0, False)])
-def test_steering_down_beats_the_drift_of_px4s_landing(final_speed, picked_up):
+@pytest.mark.parametrize('final_speed, on_the_box', [(0.2, True), (0.0, False)])
+def test_steering_down_beats_the_drift_of_px4s_landing(final_speed, on_the_box):
     mission, sim = make(pickup_final_speed=final_speed)
     sim.land_drift = np.array([0.15, 0.1])   # About 0.18 m/s, as on 12/6
     sim.armed = True
-    run(mission, sim, 300, until=lambda: mission.state == State.GRIP)
-    run(mission, sim, 5, until=lambda: sim.claw_at_grip is not None)
-    assert (np.linalg.norm(sim.claw_at_grip - PICKUP) < sim.grip_tolerance) == picked_up
+    run(mission, sim, 300, until=lambda: mission.state == State.LAND)
+    run(mission, sim, 10, until=lambda: not sim.armed)
+    assert (np.linalg.norm(sim.claw() - PICKUP) < sim.grip_tolerance) == on_the_box
 
 
 def test_hands_over_when_it_stops_coming_down():
-    mission, sim = make()
+    # Waiting higher, so the box is still in view there with the ground this much nearer
+    mission, sim = make(pickup_land_height=0.6)
     sim.box_height_error = 0.15   # The ground is 15 cm higher than the box's size says
     fly(mission, sim)
     assert any('FINAL -> LAND: stopped coming down' in m for m in mission.messages)
@@ -430,3 +431,263 @@ def test_keeps_coming_down_after_the_camera_loses_the_box():
     sim.camera_ok = True
     run(mission, sim, 300, until=lambda: mission.state == State.DONE)
     assert states_visited(mission) == FULL_FLIGHT
+
+
+# 12/6: all three pickups missed the box. Below half a meter the wind fades, and the drone,
+# still leaning into it, slid 0.2-0.4 m upwind while the mission went on down.
+
+# The mission as flown that day
+AS_FLOWN = {
+    'align_decel': 0.0, 'align_settle_time': 0.0, 'pickup_hold_decel': 0.0,
+    'pickup_settle_time': 0.0, 'pickup_settle_timeout': 5.0, 'pickup_final_wait': 0.0,
+    'pickup_grip_radius': 0.0}
+
+
+def first_touchdown(mission, sim):
+    """Fly until PX4 has first landed at the box; return how far the claw is from it (m)."""
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.LAND)
+    run(mission, sim, 20, until=lambda: not sim.armed)
+    return float(np.linalg.norm(sim.claw() - PICKUP))
+
+
+@pytest.mark.parametrize('wind', [(-1.4, -1.4), (2.0, 0.0), (0.0, -2.0)])
+def test_waits_out_the_slide_in_the_wind_near_the_ground(wind):
+    mission, sim = make(**AS_FLOWN)
+    sim.wind = np.array(wind)
+    assert first_touchdown(mission, sim) > 0.15
+    assert sim.max_slide > 0.3
+
+    mission, sim = make()
+    sim.wind = np.array(wind)
+    assert first_touchdown(mission, sim) < 0.06
+    assert not any('going down anyway' in m for m in mission.messages)
+
+
+def test_without_wind_it_does_not_stop_on_the_way_down():
+    mission, sim = make()
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.FINAL)
+    started = sim.time
+    run(mission, sim, 30, until=lambda: mission.state == State.LAND)
+    # 0.35 m at 0.2 m/s
+    assert sim.time - started < 2.5
+
+
+def test_stops_coming_down_while_the_claw_is_off_the_box():
+    mission, sim = make()
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.FINAL)
+    run(mission, sim, 0.5)
+    sim.position[:2] += [0.12, 0.0]   # A gust
+    height = sim.height()
+    run(mission, sim, 0.5)
+    assert mission.state == State.FINAL
+    assert sim.height() > height - 0.02
+    # Back over the box, it goes on down and picks it up
+    run(mission, sim, 300, until=lambda: mission.state == State.DONE)
+    assert np.linalg.norm(sim.claw_at_grip - PICKUP) < sim.grip_tolerance
+    assert states_visited(mission) == FULL_FLIGHT
+
+
+def test_only_goes_on_down_once_it_is_well_back_over_the_box():
+    # Going on at the edge of the radius, it would come down the whole way at the edge
+    mission, sim = make()
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.FINAL)
+    run(mission, sim, 0.5)
+    sim.position[:2] += [0.12, 0.0]
+    output = mission.step(sim.state())
+    stopped_at = output.setpoint.position[2]
+    for _ in range(200):
+        if output.setpoint.position[2] > stopped_at + 1e-6:   # Coming down again
+            break
+        sim.apply(output, DT)
+        output = mission.step(sim.state())
+    off = np.linalg.norm(sim.position[:2] - output.setpoint.position[:2])
+    assert off < 0.6 * mission.config.pickup_land_radius
+
+
+def test_goes_down_anyway_once_it_has_waited_long_enough_on_the_way():
+    mission, sim = make(pickup_final_wait=2.0)
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.FINAL)
+    started = sim.time
+    while mission.state == State.FINAL and sim.time - started < 20:
+        sim.position[:2] = PICKUP + np.array([0.12, 0.0])   # Never lets it back
+        sim.apply(mission.step(sim.state()), DT)
+    assert mission.state == State.LAND
+    assert any('after stopping for 2 s on the way down: going down anyway' in m
+               for m in mission.messages)
+    # The 2 s, then the rest of the way down
+    assert 2.0 < sim.time - started < 5.0
+
+
+# After landing: the mission knows where the claw is and where the box is
+
+def test_landing_off_the_box_it_does_not_grip_and_tries_again():
+    mission, sim = make(pickup_final_speed=0.0)   # PX4 lands from 0.4 m...
+    sim.land_drift = np.array([0.3, 0.2])         # ...and slides 0.2 m on the way
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.REARM)
+    assert any('too far to grip it: taking off to try again (retry 1 of 1)' in m
+               for m in mission.messages)
+    assert 'GRIP' not in states_visited(mission)
+    assert Command.GRIP not in [c for _, c in sim.commands]
+    assert np.linalg.norm(sim.claw() - PICKUP) > 0.15
+
+    sim.land_drift = np.zeros(2)   # Calmer the second time
+    run(mission, sim, 400, until=lambda: mission.state == State.DONE)
+    visited = states_visited(mission)
+    first_land = visited.index('LAND')
+    # Climbs to the search height over the box and comes down on it again
+    assert visited[first_land:first_land + 7] == [
+        'LAND', 'REARM', 'TAKEOFF', 'ACQUIRE', 'ALIGN', 'DESCEND', 'LAND']
+    assert visited.count('GRIP') == 1
+    assert np.linalg.norm(sim.claw_at_grip - PICKUP) < sim.grip_tolerance
+    assert np.linalg.norm(sim.box - TARGET) < 0.3
+    assert mission.leg == 'deliver'
+
+
+def test_stays_on_the_pickup_leg_while_it_tries_again():
+    mission, sim = make(pickup_final_speed=0.0)
+    sim.land_drift = np.array([0.3, 0.2])
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.ACQUIRE and
+        'REARM' in states_visited(mission))
+    assert mission.leg == 'pickup'
+    assert sim.height() == pytest.approx(6.0, abs=0.4)
+    assert np.linalg.norm(sim.position[:2] - PICKUP) < 1.0
+
+
+def test_landing_off_the_box_again_it_stays_on_the_ground():
+    mission, sim = make(pickup_final_speed=0.0)
+    sim.land_drift = np.array([0.3, 0.2])
+    fly(mission, sim, 500)
+    visited = states_visited(mission)
+    assert visited[-8:] == [
+        'LAND', 'REARM', 'TAKEOFF', 'ACQUIRE', 'ALIGN', 'DESCEND', 'LAND', 'DONE']
+    assert any('too far to grip it, out of retries' in m for m in mission.messages)
+    assert 'GRIP' not in visited
+    assert Command.GRIP not in [c for _, c in sim.commands]
+    assert not sim.armed
+    assert np.linalg.norm(sim.position[:2] - PICKUP) < 0.5
+    # Armed itself once, to try again; never to leave without the box
+    assert [c for _, c in sim.commands].count(Command.ARM) == 1
+
+
+def test_the_grip_ending_never_arms_itself_after_landing_off_the_box():
+    mission, sim = make(pickup_end='grip', pickup_final_speed=0.0)
+    sim.land_drift = np.array([0.3, 0.2])
+    fly(mission, sim)
+    assert states_visited(mission)[-2:] == ['LAND', 'DONE']
+    assert any('too far to grip it: leaving the claw open' in m for m in mission.messages)
+    assert not {Command.GRIP, Command.ARM} & {c for _, c in sim.commands}
+
+
+def test_without_a_grip_radius_it_always_grips():
+    mission, sim = make(pickup_final_speed=0.0, pickup_grip_radius=0.0)
+    sim.land_drift = np.array([0.3, 0.2])
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.GRIP)
+    assert mission.state == State.GRIP
+
+
+# Waiting over the box before the last stretch
+
+def test_the_wait_over_the_box_starts_when_it_gets_there():
+    # 12/6, 14:49: the wait started at 1.5 m, before the box's size had given the height,
+    # and had 2 s left when the drone reached 0.4 m
+    mission, sim = twisted_box(30)
+    sim.yaw_rate = math.radians(1.0)   # Never gets square to the box: waits the whole time
+    sim.box_size_ok = False
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.DESCEND and sim.height() < 1.5)
+    run(mission, sim, 0.5)
+    assert mission.state == State.DESCEND   # Waiting at 1.5 m for now
+    sim.box_size_ok = True
+    run(mission, sim, 60, until=lambda: sim.height() < 0.45)
+    arrived = sim.time
+    run(mission, sim, 60, until=lambda: mission.state == State.FINAL)
+    assert sim.time - arrived == pytest.approx(mission.config.pickup_settle_timeout, abs=1.0)
+
+
+def test_losing_sight_of_the_box_while_waiting_over_it_steers_down_on_where_it_was():
+    # 12/6, 14:49: waiting there, the drone slid 0.43 m and the box left the camera's view.
+    # A second of that used to hand PX4 the landing, wherever the drone had slid to.
+    mission, sim = twisted_box(30)
+    sim.yaw_rate = math.radians(1.0)   # Keeps it waiting
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.DESCEND and sim.height() < 0.42)
+    run(mission, sim, 1.0)
+    sim.camera_ok = False
+    run(mission, sim, 5, until=lambda: mission.state != State.DESCEND)
+    assert mission.state == State.FINAL
+    assert any('lost sight of the box at 0.4' in m for m in mission.messages)
+    run(mission, sim, 30, until=lambda: mission.state == State.LAND)
+    assert any('FINAL -> LAND' in m and 'above the landing' in m for m in mission.messages)
+    assert np.linalg.norm(sim.claw() - PICKUP) < 0.05
+
+
+def test_losing_sight_of_the_box_before_getting_down_to_it_still_lands():
+    mission, sim = make()
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.DESCEND and sim.height() < 1.2)
+    sim.camera_ok = False
+    run(mission, sim, 5, until=lambda: mission.state != State.DESCEND)
+    assert mission.state == State.LAND
+    assert any('DESCEND -> LAND: target lost at' in m for m in mission.messages)
+
+
+@pytest.mark.parametrize('settle_time, waits', [(1.0, True), (0.0, False)])
+def test_stays_over_the_box_a_moment_before_the_last_stretch(settle_time, waits):
+    # 12/6, 14:58: 3 cm from the box as it came through 0.4 m, so it went straight on down,
+    # still sinking at 0.4 m/s, as the slide began
+    mission, sim = make(pickup_settle_time=settle_time)
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.DESCEND and sim.height() < 0.4)
+    arrived = sim.time
+    run(mission, sim, 30, until=lambda: mission.state == State.FINAL)
+    assert (sim.time - arrived >= 1.0) == waits
+
+
+@pytest.mark.parametrize('hold_decel, gently', [(0.1, True), (0.0, False)])
+def test_slows_down_coming_to_the_height_where_it_waits(hold_decel, gently):
+    # 12/6: braking from 0.5 m/s at 0.4 m, it sank to 0.17 m before coming back
+    mission, sim = make(pickup_hold_decel=hold_decel)
+    sim.armed = True
+    before = sim.position.copy()
+    while not (mission.state == State.DESCEND and sim.height() < 0.4):
+        before = sim.position.copy()
+        sim.apply(mission.step(sim.state()), DT)
+    sink_rate = (sim.position[2] - before[2]) / DT
+    assert (sink_rate < 0.2) == gently
+    lowest = sim.height()
+    while mission.state == State.DESCEND:
+        sim.apply(mission.step(sim.state()), DT)
+        lowest = min(lowest, sim.height())
+    assert (lowest > 0.36) == gently
+
+
+# The last stretch, slower
+
+@pytest.mark.parametrize('final_speed', [0.1, 0.05])
+def test_a_slow_last_stretch_is_not_taken_for_resting_on_something(final_speed):
+    mission, sim = make(pickup_final_speed=final_speed)
+    fly(mission, sim)
+    assert any('FINAL -> LAND' in m and 'above the landing' in m for m in mission.messages)
+    assert states_visited(mission) == FULL_FLIGHT
+
+
+@pytest.mark.parametrize('final_speed', [0.2, 0.05])
+def test_resting_on_something_is_still_noticed_on_a_slow_last_stretch(final_speed):
+    mission, sim = make(pickup_final_speed=final_speed, pickup_land_height=0.6)
+    sim.box_height_error = 0.15
+    sim.armed = True
+    run(mission, sim, 300, until=lambda: mission.state == State.FINAL)
+    run(mission, sim, 60, until=lambda: sim.height() < 0.01)
+    on_the_ground = sim.time
+    run(mission, sim, 60, until=lambda: mission.state == State.LAND)
+    assert any('FINAL -> LAND: stopped coming down' in m for m in mission.messages)
+    # 1 s at 0.2 m/s, 4 s at 0.05 m/s
+    assert sim.time - on_the_ground == pytest.approx(0.2 / final_speed, abs=0.3)

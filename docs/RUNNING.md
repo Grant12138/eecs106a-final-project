@@ -18,6 +18,7 @@ How to start the nodes on the Pi, what a normal flight looks like in the logs, a
    | `camera_offset` | Camera lens from the IMU: forward, right, down (m) |
    | `dot_radius` | Radius of the target's red center dot (m). 10% off makes the handover height about 10% off |
 | `camera_rotation` | Already set: corrects a 1.2° forward, 1.3° right camera tilt fitted from flight data. Refit it after changing the camera mount, the calibration or PX4's level calibration |
+   | `gripper_offset` | Claw's center from the IMU: forward, right (m), under `mission`. The claw, not the IMU, lands on the target's center, on every flight. Leave it out to land the IMU there |
    | `target_lat`, `target_lon` | Target coordinate (degrees). Here or on the launch command; the mission refuses to run without them |
 
 3. **PX4 parameters (QGroundControl → Parameters):**
@@ -107,7 +108,7 @@ Each state change is logged as `OLD -> NEW: reason` and published on `/mission/s
 | TAKEOFF | Switches to offboard, climbs to 12 m at 1.5 m/s | `Sent offboard command to PX4`, `In offboard: climbing` |
 | TRANSIT | Flies to the target coordinate at 3 m/s, slowing down over the last 4–5 m | |
 | ACQUIRE | Hovers until the target estimate is valid (up to 20 s) | Estimator: `Estimate valid: (N, E) +- σ m` |
-| ALIGN | Moves over the estimate at 1 m/s until within 0.3 m | |
+| ALIGN | Moves the claw over the estimate at 1 m/s, slowing as it arrives, until it has stayed within 0.3 m for 1 s (after 10 s, as soon as it's within 0.3 m) | |
 | DESCEND | Descends at 1 m/s, 0.5 m/s below 4 m, following the estimate. Below about 3.5 m the height comes from the center dot | Estimator: `Measuring height from the center dot: ...`. If over 1 m off: `holding height to re-align` |
 | LAND | Below 0.8 m (2 m if the dot never gave the height), PX4 lands in place and disarms | `Sent land command to PX4`, `LAND -> RELEASE: landed on the target and disarmed` |
 | RELEASE | Opens the claw, disarmed on the target. Waits up to 10 s for the gripper, then goes on anyway | `Asking the gripper to release`, `Gripper: claw open`, `RELEASE -> REARM: claw open; arming again to fly back to the launch point, N m away` |
@@ -178,7 +179,7 @@ Given a pickup coordinate, the drone first picks up the box from its GCP, then l
 
    | Parameter | Section | Value |
    |---|---|---|
-   | `gripper_offset` | `mission` | Claw's center from the IMU: forward, right (m). The mission puts the claw, not the IMU, over the box and the target |
+   | `gripper_offset` | `mission` | Claw's center from the IMU: forward, right (m). The mission puts the claw, not the IMU, over the box and the target, with a pickup or without |
    | `gripper_jaw_axis_deg` | `mission` | Which way the jaws close, degrees clockwise from the nose: 0 if front to back, 90 if side to side. Set, the drone turns over the box so the jaws close across its short side. Left out, it keeps the heading it armed with |
    | `gcp_side` | `pickup_detector` | The GCP's side (m): 0.6 for the numbered GCPs. The black number on it is fine |
    | `box_length`, `box_width`, `box_height` | `pickup_detector` | The box (m). The pickup estimator takes the box's size from here |
@@ -206,10 +207,10 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 |---|---|---|
 | TAKEOFF, TRANSIT | Climbs to 6 m and flies to the box, opening the claw on the way. Only the pickup detector runs until VERIFY is done | `Asking the gripper to release`, `Gripper: claw open`; `target_detector`: `Mission on the pickup leg: idle until the deliver leg` |
 | ACQUIRE, ALIGN | Finds the GCP, puts the claw over it. Won't descend until the claw has opened | Pickup estimator: `Estimate valid` |
-| DESCEND | Below about 2.5 m follows the box itself; the height comes from its size. Once the box is in view, turns at 15°/s so the jaws close across its short side, whichever way is shorter (at most 90°) | Pickup estimator: `Measuring height from the box`, `The box points N deg from north` |
-| FINAL | At 0.4 m, once the claw is within 5 cm of the box and within 5° of square to it (or after 5 s), comes down at 0.2 m/s, holding the box's position once the camera loses it | `DESCEND -> FINAL: claw over the box at 0.39 m`; `Still N m and M deg off the box after 5 s: going down anyway` if it never got that close |
+| DESCEND | Below about 2.5 m follows the box itself; the height comes from its size. Once the box is in view, turns at 15°/s so the jaws close across its short side, whichever way is shorter (at most 90°). Slows over the last 1.25 m, arriving at 0.4 m at about 0.1 m/s, and waits there until the claw has stayed within 5 cm of the box and within 5° of square to it for 1 s (10 s at most) | Pickup estimator: `Measuring height from the box`, `The box points N deg from north`; `Still N m and M deg off the box after 10 s: going down anyway` if it never got that close |
+| FINAL | Comes down at 0.2 m/s, holding the box's position once the camera loses it. Whenever the claw is more than 5 cm off, it stops coming down until the claw is back within 2.5 cm (20 s of that in total) | `DESCEND -> FINAL: claw over the box at 0.39 m`; `Still N m off the box after stopping for 20 s on the way down: going down anyway` |
 | LAND | 5 cm above the landing (or once it stops coming down), PX4 touches down and disarms | `FINAL -> LAND: 0.05 m above the landing` or `stopped coming down at N m` |
-| GRIP | Closes the claw | `LAND -> GRIP: landed on the box and disarmed`, `Gripper: claw closed` |
+| GRIP | Closes the claw, if it landed within 10 cm of the box by PX4's position. Farther off, it leaves the claw open, **arms itself**, climbs back to 6 m and comes down on the box again (once) | `LAND -> GRIP: landed on the box and disarmed`, `Gripper: claw closed`; or `LAND -> REARM: landed N m from the box, too far to grip it: taking off to try again (retry 1 of 1)` |
 | REARM | Switches to offboard and arms itself | `Sent offboard command`, `Sent arm command`, `Armed in offboard: climbing` |
 | VERIFY | Climbs to 2 m and looks at the GCP for 3 s | `Box picked up: the GCP is empty in N of M frames`. If the box is still there in at least half: lands and tries once more |
 | TAKEOFF … LAND | The usual landing on the target, at 12 m. The bullseye detector takes over from the pickup detector | `target_detector`: `Mission on the deliver leg: detecting`; `pickup_detector`: `… idle until the pickup leg` |
@@ -227,10 +228,29 @@ Add `pickup_lat:=<deg> pickup_lon:=<deg>` to the launch command (or set them und
 | `ValueError: Set open_z and grip_z` (gripper) | Fill them in under `gripper` in `flight.yaml` |
 | `ALIGN -> ABORT: the claw did not open` | The gripper didn't confirm in 10 s: test it with `ros2 service call` |
 | `GRIP -> DONE: the claw did not close` | Same; the drone stays on the box |
+| `LAND -> DONE: landed N m from the box, too far to grip it, out of retries` | It missed twice and stays on the ground with the claw open. Calmer air helps most; `max_pickup_retries` allows more tries |
+| `DESCEND -> FINAL: lost sight of the box at N m: steering down on where it was` | Nothing: waiting at 0.4 m, the box left the camera's view for a second, usually because the drone slid. It goes down on the box's last position |
+| `DESCEND -> LAND: target lost at N m` | Below 2 m, before the wait at 0.4 m, the box and the GCP went out of view for a second: PX4 lands from there, and the claw only closes if that happens to be within 10 cm of the box |
 | `REARM -> DONE: PX4 would not switch to offboard and arm` | Read the reason in QGroundControl; the drone stays on the box |
 | `The box is still on the GCP …` | Check `gripper_offset`, `gripper_jaw_axis_deg` and the claw's reach. After one retry, the drone goes on to the target anyway and still opens the claw there |
 | `Saw the GCP in only N frames: could not check for the box` | Goes on to the target. Check the camera's view of the GCP from 2 m |
 | `ACQUIRE -> ABORT: target not found` with the GCP in the video | Check its colors in a frame: white must be white, and black gray or bluish, not green. Read `ColourGains` and `ColourTemperature` from `/diagnostics` (record it); white balance should be locked at about 5000 K (see Camera setup in PLAN.md) |
+
+### Settings for the last meter
+
+Under `mission` in `flight.yaml`; these are the defaults. On 12/6 the wind faded below half a meter and the drone, still leaning into it, slid 0.2–0.4 m as it came down. These make it arrive slowly, wait until it's over the box, and stop coming down when it slides off.
+
+| Parameter | Default | What it does | 0 means |
+|---|---|---|---|
+| `align_decel` | 0.5 m/s² | Slows the sideways move over the target (the box or the bullseye) as it arrives | Full speed, then stop |
+| `align_settle_time` | 1 s | Descends only after staying within `align_radius` this long | Descend the moment it's within it |
+| `pickup_hold_decel` | 0.1 m/s² | Slows the descent toward `pickup_land_height` | 0.5 m/s all the way |
+| `pickup_settle_time` | 1 s | The claw must stay over the box, square to it, this long before FINAL | Go on the moment it's there |
+| `pickup_settle_timeout` | 10 s | Longest wait there before going down anyway | |
+| `pickup_final_wait` | 20 s | Longest total stop in FINAL with the claw off the box | Never stop |
+| `pickup_final_speed` | 0.2 m/s | FINAL's descent. Slower gives PX4 more time to hold its place; the check for resting on something allows for it | PX4 lands from `pickup_land_height` |
+| `pickup_grip_radius` | 0.1 m | Landed farther than this from the box, the claw stays open and the drone goes around | Always close the claw |
+| `max_pickup_retries` | 1 | Go-arounds and retries after the box is left behind, together | None |
 
 ### On the desk
 
