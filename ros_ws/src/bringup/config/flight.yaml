@@ -42,7 +42,7 @@ mission:
     # pickup_lon: 0.0
     # TODO measure: the claw's center from the IMU, as forward, right (m). Used on every
     # flight, with a pickup or without: the claw, not the IMU, lands on the target's center.
-    gripper_offset: [-0.09814, 0.0]
+    gripper_offset: [0.05291, 0.0]
     # TODO measure: which way the claw's jaws close, degrees clockwise from the nose (0: front
     # to back, 90: side to side). Set, the drone turns over the box so they close across its
     # short side. Left out, it keeps the heading it armed with.
