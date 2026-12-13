@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" font-family="Inter, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f2a44"/>
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c8102e"/>
+    </marker>
+    <style>
+      .st { fill: #fff; stroke: #1f2a44; stroke-width: 1.5; }
+      .vis { fill: #fbe9ec; stroke: #c8102e; }
+      .ret { fill: #f4f2ec; }
+      .ab { fill: #fff6d6; stroke: #b8952a; }
+      .n { font-size: 13px; font-weight: 700; fill: #1d1f23; text-anchor: middle; letter-spacing: 0.02em; }
+      .d { font-size: 11px; fill: #5d636e; text-anchor: middle; }
+      .ln { fill: none; stroke: #1f2a44; stroke-width: 1.4; marker-end: url(#a); }
+      .lr { fill: none; stroke: #c8102e; stroke-width: 1.4; marker-end: url(#ar); }
+      .lbl { font-size: 11px; fill: #5d636e; }
+    </style>
+  </defs>
+
+  <!-- Row 1: outbound delivery (x = 20 + 122 i, width 110) -->
+  <rect class="st" x="20"  y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="75"  y="86">PREFLIGHT</text><text class="d" x="75" y="104">EKF ok, pilot arms</text>
+
+  <rect class="st" x="142" y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="197" y="86">TAKEOFF</text><text class="d" x="197" y="104">climb to 12 m</text>
+
+  <rect class="st" x="264" y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="319" y="86">TRANSIT</text><text class="d" x="319" y="104">3 m/s to GPS point</text>
+
+  <rect class="st vis" x="386" y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="441" y="86">ACQUIRE</text><text class="d" x="441" y="104">hover until valid</text>
+
+  <rect class="st vis" x="508" y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="563" y="86">ALIGN</text><text class="d" x="563" y="104">claw ≤ 0.3 m for 1 s</text>
+
+  <rect class="st vis" x="630" y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="685" y="86">DESCEND</text><text class="d" x="685" y="104">1 → 0.5 m/s, tracking</text>
+
+  <rect class="st" x="752" y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="807" y="86">LAND</text><text class="d" x="807" y="104">PX4 from 0.8 m</text>
+
+  <rect class="st" x="874" y="60" width="110" height="64" rx="8"/>
+  <text class="n" x="929" y="86">RELEASE</text><text class="d" x="929" y="104">open the claw</text>
+
+  <path class="ln" d="M130,92 H140"/>
+  <path class="ln" d="M252,92 H262"/>
+  <path class="ln" d="M374,92 H384"/>
+  <path class="ln" d="M496,92 H506"/>
+  <path class="ln" d="M618,92 H628"/>
+  <path class="ln" d="M740,92 H750"/>
+  <path class="ln" d="M862,92 H872"/>
+
+  <!-- re-align loop -->
+  <path class="lr" d="M675,60 C675,24 573,24 573,58"/>
+  <text class="lbl" x="580" y="20" fill="#c8102e">estimate &gt; 1 m off: re-align</text>
+
+  <!-- abort lane -->
+  <path class="lr" d="M441,124 V152 H247 V198"/>
+  <path class="lr" d="M685,124 V152 H443"/>
+  <text class="lbl" x="452" y="146" fill="#c8102e">target lost (20 s in ACQUIRE, or 2 s while above 2 m)</text>
+
+  <rect class="st ab" x="142" y="200" width="210" height="64" rx="8"/>
+  <text class="n" x="247" y="226">ABORT</text><text class="d" x="247" y="244">hold, climb to 12 m, retry once; then RTL</text>
+
+  <!-- Row 2: return home, right to left -->
+  <rect class="st ret" x="874" y="200" width="110" height="64" rx="8"/>
+  <text class="n" x="929" y="226">REARM</text><text class="d" x="929" y="244">arm in offboard</text>
+
+  <rect class="st ret" x="752" y="200" width="110" height="64" rx="8"/>
+  <text class="n" x="807" y="226">TAKEOFF</text><text class="d" x="807" y="244">climb to 12 m</text>
+
+  <rect class="st ret" x="630" y="200" width="110" height="64" rx="8"/>
+  <text class="n" x="685" y="226">TRANSIT</text><text class="d" x="685" y="244">to launch point</text>
+
+  <rect class="st ret" x="508" y="200" width="110" height="64" rx="8"/>
+  <text class="n" x="563" y="226">LAND</text><text class="d" x="563" y="244">PX4 lands</text>
+
+  <rect class="st ret" x="386" y="200" width="110" height="64" rx="8"/>
+  <text class="n" x="441" y="226">DONE</text><text class="d" x="441" y="244">disarmed</text>
+
+  <path class="ln" d="M929,124 V198"/>
+  <path class="ln" d="M874,232 H864"/>
+  <path class="ln" d="M752,232 H742"/>
+  <path class="ln" d="M630,232 H620"/>
+  <path class="ln" d="M508,232 H498"/>
+
+  <!-- legend -->
+  <rect x="20" y="276" width="14" height="12" rx="2" fill="#fbe9ec" stroke="#c8102e"/>
+  <text class="lbl" x="40" y="286">uses the bullseye estimate</text>
+  <rect x="200" y="276" width="14" height="12" rx="2" fill="#f4f2ec" stroke="#1f2a44"/>
+  <text class="lbl" x="220" y="286">return leg, no detector running</text>
+  <text class="lbl" x="440" y="286">Any state: the safety pilot can flip a switch and take over.</text>
+</svg>

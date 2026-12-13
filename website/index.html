@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vision-Guided Drone Package Delivery | EECS C106A/206A Fall 2026</title>
+  <meta name="description" content="An X500 drone that flies to a GPS point, finds a red bullseye with its downward camera, and lands a package on the center, fully autonomously.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+          onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]})"></script>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top">Team 1 <span>&middot;</span> Drone Delivery</a>
+    <ul>
+      <li><a href="#introduction">Introduction</a></li>
+      <li><a href="#design">Design</a></li>
+      <li><a href="#implementation">Implementation</a></li>
+      <li><a href="#results">Results</a></li>
+      <li><a href="#conclusion">Conclusion</a></li>
+      <li><a href="#team">Team</a></li>
+      <li><a href="#materials">Materials</a></li>
+    </ul>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+ <div class="hero-inner">
+  <p class="eyebrow">EECS C106A/206A · Fall 2026 · Team 1 · with UAVs@Berkeley</p>
+  <h1>Vision-Guided Drone Package Delivery</h1>
+  <p class="lead">From a rough GPS point to a package on the bullseye, with no pilot input.</p>
+
+  <ul class="hero-stats">
+    <li><strong>&le; 30 cm</strong>from center, every flight</li>
+    <li><strong>20+</strong>autonomous landings</li>
+    <li><strong>15 mph</strong>max wind</li>
+    <li><strong>23 Hz</strong>detection on a Pi 4</li>
+  </ul>
+
+  <div class="hero-video">
+    <video src="assets/video/demo_1209_0920.mp4" poster="assets/img/hero-poster.jpg"
+           autoplay muted loop playsinline controls></video>
+  </div>
+
+  <div class="pillars">
+    <div class="pillar">
+      <h3>Sense</h3>
+      <p>A downward camera finds the bullseye's rings and center dot.</p>
+    </div>
+    <div class="pillar">
+      <h3>Plan</h3>
+      <p>Each sighting becomes a ground point; a state machine flies to it.</p>
+    </div>
+    <div class="pillar">
+      <h3>Act</h3>
+      <p>PX4 follows the setpoints; a custom claw drops the package.</p>
+    </div>
+  </div>
+ </div>
+</header>
+
+<main>
+
+<section id="introduction">
+  <div class="section-inner">
+    <h2><span class="section-num">1</span>Introduction</h2>
+    <p class="lead">GPS gets a drone within a few meters. We close the last few meters with vision.</p>
+
+    <div class="split">
+      <div class="prose">
+        <h3>Goal</h3>
+        <ul>
+          <li>Given a rough GPS point on a 5 m red bullseye, deliver a package to its center.</li>
+          <li>Fully autonomous: take off, fly there, find the target with the downward camera, land within <strong>1 m</strong>, release, fly home.</li>
+          <li>Stretch goal: first pick up a 6.9 &times; 4.6 &times; 9.5 cm box from a 0.6 m ground marker.</li>
+          <li>A safety pilot can take over by RC at any time.</li>
+        </ul>
+
+        <h3>Why it's hard</h3>
+        <ul>
+          <li><strong>Scale:</strong> the target shrinks 15&times; between 12 m and the ground.</li>
+          <li><strong>Height drift:</strong> PX4's altitude was off by &minus;0.85 to +0.18 m at touchdown.</li>
+          <li><strong>Small angles:</strong> 1&deg; of tilt moves the estimate 26 cm at 15 m.</li>
+          <li><strong>Small computer:</strong> everything runs on a Raspberry Pi 4.</li>
+        </ul>
+      </div>
+      <figure>
+        <img src="assets/img/delivered.jpg" alt="The drone on the bullseye with the package set down on the center dot">
+        <figcaption>Package delivered on the center dot, Dec 9.</figcaption>
+      </figure>
+    </div>
+
+    <h3>Why it matters</h3>
+    <div class="cards3">
+      <div class="card"><strong>Food and packages</strong><span>Meituan, Wing and Zipline already fly delivery drones.</span></div>
+      <div class="card"><strong>Remote resupply</strong><span>Sites that roads reach slowly or not at all.</span></div>
+      <div class="card"><strong>Medical delivery</strong><span>Zipline made 1 million deliveries in its latest year, after 8 years for its first million.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="design">
+  <div class="section-inner">
+    <h2><span class="section-num">2</span>Design</h2>
+    <p class="lead">GPS brings the drone to the area; camera geometry closes the loop. Classical vision, ray casting and a PX4 offboard state machine, all on the drone.</p>
+
+    <h3>Requirements</h3>
+    <div class="table-wrap">
+      <table>
+        <tbody>
+          <tr><td>Accuracy</td><td>Claw lands &le; 1 m from center</td></tr>
+          <tr><td>Autonomy</td><td>No human input after arming</td></tr>
+          <tr><td>Safety</td><td>Below 15 m, geofence, pilot override anytime</td></tr>
+          <tr><td>Compute</td><td>Everything on a Raspberry Pi 4</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>System</h3>
+    <figure class="figure-card">
+      <img src="assets/figures/system.svg" alt="System diagram: camera to detector to estimator to mission to PX4, with the gripper and safety pilot">
+    </figure>
+
+    <h3>Trade-offs</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>We chose</th><th>Over</th><th>Because</th></tr></thead>
+        <tbody>
+          <tr><td>Classical CV</td><td>Learned detector</td><td>Known geometry, no training data, 23 Hz on the Pi</td></tr>
+          <tr><td>All onboard</td><td>Ground station</td><td>No video link to drop</td></tr>
+          <tr><td>Height from dot size</td><td>PX4 altitude</td><td>PX4 drifted up to 0.85 m</td></tr>
+          <tr><td>One detector at a time</td><td>Both always on</td><td>Both at once dropped 23 Hz to 12 Hz</td></tr>
+          <tr><td>Separate Python processes</td><td>One node</td><td>Mission keeps flying if perception crashes</td></tr>
+          <tr><td>PX4 land for last 0.8 m</td><td>Steer to the ground</td><td>Camera sees too little that low</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Error budget at 15 m</h3>
+    <div class="stat-row">
+      <div><strong>~6 cm</strong><span>from a 2 px center error</span></div>
+      <div><strong>~26 cm</strong><span>per 1&deg; of attitude or mount error</span></div>
+      <div><strong>&darr;</strong><span>both shrink as the drone descends, so it keeps tracking all the way down</span></div>
+    </div>
+
+    <h3>Robustness, durability, efficiency</h3>
+    <ul class="prose">
+      <li><strong>Robustness:</strong> PX4 stabilizes and the pilot can take over; outliers are rejected; losing the target triggers a retry.</li>
+      <li><strong>Durability:</strong> gripper has its own battery and microcontroller, and starts closed after a restart.</li>
+      <li><strong>Efficiency:</strong> one active detector per leg; camera frames shared in-process without copies.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="implementation">
+  <div class="section-inner">
+    <h2><span class="section-num">3</span>Implementation</h2>
+    <p class="lead">ROS 2 Jazzy on the drone's Raspberry Pi, launched with one command.</p>
+
+    <h3>Hardware</h3>
+    <div class="split">
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><td>Airframe</td><td>Holybro X500 V2</td></tr>
+            <tr><td>Flight controller</td><td>Pixhawk 6C, PX4 v1.17</td></tr>
+            <tr><td>Computer</td><td>Raspberry Pi 4</td></tr>
+            <tr><td>Camera</td><td>Arducam IMX708 wide, 102&deg; &times; 67&deg;, facing down</td></tr>
+            <tr><td>GPS</td><td>Here 3 with Here+ RTK base</td></tr>
+            <tr><td>RC</td><td>ELRS receiver, 2.4 GHz safety link</td></tr>
+            <tr><td>Gripper</td><td>Custom gear-driven claw, servo on a Pico</td></tr>
+            <tr><td>Payload</td><td>A Pok&eacute;mon Happy Meal box</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figure>
+        <img src="assets/img/drone-armed.jpg" alt="The X500 drone on grass holding the package in its claw">
+        <figcaption>Armed and holding the package.</figcaption>
+      </figure>
+    </div>
+
+    <h3>Gripper</h3>
+    <div class="gripper">
+      <figure><img src="assets/img/gripper-cad.jpg" alt="CAD of the gear-driven parallel-jaw gripper"><figcaption>Gear and linkage keep the jaws parallel.</figcaption></figure>
+      <figure><img src="assets/img/gripper-bench.jpg" alt="The printed gripper wired to a Raspberry Pi Pico on a breadboard"><figcaption>Bench test with the Pico.</figcaption></figure>
+      <div class="prose">
+        <ul>
+          <li><strong>Control:</strong> mission sends a jaw gap &rarr; Pico computes the servo angle &rarr; 50 Hz PWM.</li>
+          <li><strong>Jaws:</strong> 70.7 mm open, 0.6 mm closed.</li>
+          <li><strong>Mass:</strong> ~60 g with servo; held a ~230 g phone.</li>
+          <li><strong>Power:</strong> its own 6 V NiMH pack, so servo spikes never touch the flight battery.</li>
+          <li><strong>Mount:</strong> claw center 9.8 cm ahead of the IMU; the mission aims the claw, not the drone.</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>Software</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Node</th><th>Language</th><th>Does</th></tr></thead>
+        <tbody>
+          <tr><td><code>camera</code></td><td>C++</td><td>1280&times;720 at 30 fps, stamped with capture time</td></tr>
+          <tr><td><code>target_detector</code></td><td>C++</td><td>Finds the bullseye &rarr; <code>TargetDetection</code></td></tr>
+          <tr><td><code>pickup_detector</code></td><td>C++</td><td>Finds the ground marker and box</td></tr>
+          <tr><td><code>target_estimator</code></td><td>Python</td><td>Detection + PX4 pose &rarr; <code>TargetEstimate</code></td></tr>
+          <tr><td><code>mission</code></td><td>Python</td><td>State machine &rarr; PX4 setpoints and commands</td></tr>
+          <tr><td><code>gripper</code></td><td>Python</td><td><code>/gripper/grip</code>, <code>/gripper/release</code> via the Pico</td></tr>
+          <tr><td><code>MicroXRCEAgent</code></td><td>&mdash;</td><td>ROS 2 &harr; PX4 over UART at 921600 baud</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Camera</h3>
+    <ul class="prose">
+      <li>Full-view 2304&times;1296 sensor mode, scaled to 1280&times;720, so each ring is still ~10 px wide at 15 m.</li>
+      <li><code>camera_ros</code> built from source; the packaged ROS binary crashed on the Pi.</li>
+      <li>Exposure and white balance settle on site, then get locked.</li>
+      <li>ChArUco calibration in the flight mode, aiming for under 0.5 px RMS.</li>
+    </ul>
+
+    <h3>Perception</h3>
+    <div class="split">
+      <ol class="steps">
+        <li><strong>Redness mask</strong> \((R-\max(G,B))/R\), Otsu threshold (never below 0.25).</li>
+        <li><strong>Contours</strong>, dropping small and clipped ones.</li>
+        <li><strong>Fit ellipses</strong> to undistorted contours; reject elongated or rough fits.</li>
+        <li><strong>Group</strong> concentric ellipses; the group with most edges (&ge; 3 of 9) is the target.</li>
+        <li><strong>Center dot:</strong> innermost ellipse whose next two rings are 3&times; and 5&times; its size. Near the ground, follow it alone.</li>
+      </ol>
+      <div class="det-grid">
+        <figure><img src="assets/img/detector/2_redness.jpg" alt="Redness map"><figcaption>Redness</figcaption></figure>
+        <figure><img src="assets/img/detector/3_mask.png" alt="Red mask"><figcaption>Mask</figcaption></figure>
+        <figure><img src="assets/img/detector/4_ellipses.jpg" alt="Fitted ellipses"><figcaption>Ellipses</figcaption></figure>
+        <figure><img src="assets/img/detector/5_center.jpg" alt="Grouped rings and center"><figcaption>Rings and center</figcaption></figure>
+      </div>
+    </div>
+
+    <h3>Estimation</h3>
+    <div class="split">
+      <div class="prose">
+        <p>Each detection is a camera ray, rotated into the world with PX4's pose at the frame's capture time, then extended to the ground:</p>
+        <div class="equation">$$
+          \begin{aligned}
+          r_n &= R_{nb}\,R_{bc}\,r_c\\
+          c_n &= p_n + R_{nb}\,t_{bc}\\
+          \text{target} &= c_n + \frac{D_{\text{ground}} - c_{n,D}}{r_{n,D}}\,r_n
+          \end{aligned}
+        $$</div>
+        <ul>
+          <li>Below ~4 m, depth comes from the dot's size: \(Z = f\,R_\text{dot}/\rho\).</li>
+          <li>Weighted mean, variance \(\propto h^2\), 3&sigma; outlier rejection.</li>
+          <li>Camera tilt (1.2&deg; back, 1.3&deg; left) fitted from RTK flights and corrected.</li>
+          <li>PX4's FRD/NED frames throughout, no ENU conversions.</li>
+        </ul>
+      </div>
+      <figure class="figure-card">
+        <img src="assets/figures/projection.svg" alt="Camera ray from the drone hitting the ground at the target">
+      </figure>
+    </div>
+
+    <h3>Mission</h3>
+    <figure class="figure-card">
+      <img src="assets/figures/state-machine.svg" alt="Delivery state machine from preflight to landing and return">
+    </figure>
+    <div class="phases">
+      <div><strong>12 &rarr; 4 m</strong><span>Full ring pattern. Align claw within 0.3 m for 1 s, then descend at 1 m/s.</span></div>
+      <div><strong>4 &rarr; 2 m</strong><span>Inner rings. 0.5 m/s. Re-center if more than 1 m off.</span></div>
+      <div><strong>2 &rarr; 0.8 m</strong><span>Center dot alone, height from its size.</span></div>
+      <div><strong>&lt; 0.8 m</strong><span>PX4 land mode touches down; claw opens; fly home.</span></div>
+    </div>
+    <p class="prose note">Target lost for 2 s above 2 m: climb, retry once, then return to launch.</p>
+
+    <h3>Testing ladder</h3>
+    <ol class="ladder">
+      <li>Desk tests</li><li>SITL</li><li>Tilt test</li><li>Logging flight</li><li>Offboard, no vision</li><li>Aligned hover at 12 m</li><li>Descent to 4 m</li><li>Full landing</li>
+    </ol>
+  </div>
+</section>
+
+<section id="results">
+  <div class="section-inner">
+    <h2><span class="section-num">4</span>Results</h2>
+    <p class="lead">Over 20 flights, every landing was within 30 cm of center, against a 1 m goal. Six of them carried the gripper and package.</p>
+
+    <div class="stat-row">
+      <div><strong>20+</strong><span>autonomous landings</span></div>
+      <div><strong>&le; 30 cm</strong><span>from center, every time</span></div>
+      <div><strong>6</strong><span>with the package, Dec 9</span></div>
+      <div><strong>15 mph</strong><span>max wind on test days</span></div>
+    </div>
+
+    <h3>One full delivery</h3>
+    <div class="video-pov">
+      <video src="assets/video/delivery_1209_0933.mp4" controls muted playsinline preload="metadata"></video>
+      <video src="assets/video/ground_1209_1022.mp4" controls muted playsinline preload="metadata" class="portrait"></video>
+    </div>
+
+    <h3>On the way down</h3>
+    <div class="phase-grid">
+      <figure><img src="assets/frames/pov_24.jpg" alt="Aligning at 11.9 m"><figcaption><strong>11.9 m</strong> &middot; 9 of 9 edges</figcaption></figure>
+      <figure><img src="assets/frames/pov_32.jpg" alt="Descending at 6.3 m"><figcaption><strong>6.3 m</strong> &middot; 9 of 9</figcaption></figure>
+      <figure><img src="assets/frames/pov_38.jpg" alt="Descending at 2.7 m"><figcaption><strong>2.7 m</strong> &middot; 5 of 9</figcaption></figure>
+      <figure><img src="assets/frames/pov_41.5.jpg" alt="Tracking the center dot near the ground"><figcaption><strong>&lt; 1 m</strong> &middot; center dot</figcaption></figure>
+    </div>
+    <p class="prose note">Touchdown on the two recorded runs: 1 cm and 12 cm from center, by the drone's own estimate.</p>
+
+    <h3>Pickup: tried many times, not yet</h3>
+    <div class="split">
+      <div class="prose">
+        <p>The pickup leg finds the ground marker, switches to the box below ~2.5 m, turns so the jaws close across the short side, and lands on it. It came close but never gripped reliably.</p>
+        <div class="table-wrap">
+          <table>
+            <tbody>
+              <tr><td>Room on each side of the box</td><td class="num"><strong>1.2 cm</strong></td></tr>
+              <tr><td>How well the camera knows where the box is</td><td class="num">~5 cm</td></tr>
+              <tr><td>How well the drone holds a point</td><td class="num">&plusmn;8 cm</td></tr>
+              <tr><td>Shove at touchdown</td><td class="num">4&ndash;10 cm</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The margin was too small, and the pickup detector was heavy for a Pi 4: it slowed the camera driver and detections arrived late.</p>
+      </div>
+      <figure class="figure-card"><img src="assets/img/pickup-margin.jpg" alt="Diagram: the box is 4.6 cm wide and the open jaws 7.1 cm, leaving 1.2 cm per side"></figure>
+    </div>
+  </div>
+</section>
+
+<section id="conclusion">
+  <div class="section-inner">
+    <h2><span class="section-num">5</span>Conclusion</h2>
+    <p class="lead">Delivery met the 1 m goal with a wide margin. Pickup needs a wider claw or a lighter detector.</p>
+
+    <h3>What the flight logs taught us</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Problem</th><th>Cause</th><th>Fix</th></tr></thead>
+        <tbody>
+          <tr><td>Landings off-center from high sightings</td><td>Camera tilted 1.2&deg; back, 1.3&deg; left</td><td>Fitted a camera rotation from RTK flights</td></tr>
+          <tr><td>Wrong height near the ground</td><td>PX4 height drifted &minus;0.85 to +0.18 m</td><td>Height from the center dot's size</td></tr>
+          <tr><td>Detector fell from 23 to 12 Hz</td><td>Both detectors ran at once</td><td>Run only the current leg's detector</td></tr>
+          <tr><td>False box detections</td><td>Red stripes on the landing legs</td><td>Ignore those image regions</td></tr>
+          <tr><td>Camera driver crashed</td><td>libcamera module in the ROS binary</td><td>Built <code>camera_ros</code> from source</td></tr>
+          <tr><td>GPS noise with the gripper on</td><td>UBEC powering the servo</td><td>Separate battery and microcontroller</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Future work</h3>
+    <ul class="prose">
+      <li>Hold the payload more securely through flight.</li>
+      <li>Search for the target across a wider area.</li>
+      <li>Vision in the flight loop (VIO, optical flow).</li>
+      <li>Autonomous pickup.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="team">
+  <div class="section-inner">
+    <h2><span class="section-num">6</span>Team</h2>
+    <div class="team">
+      <div class="member"><h3>Yufan Cao</h3><p>Started the project plan and organized the initial ROS 2 workspace and docs.</p></div>
+      <div class="member"><h3>Grant Luo</h3><p>Led platform setup, camera calibration, and flight-stack integration. Implemented mission control and contributed to perception and field testing.</p></div>
+      <div class="member"><h3><a href="https://zimuwang-real.github.io/">Zimu Wang</a></h3><p>Added the ROS 2 interfaces, target estimator, and automated build and test workflow.</p></div>
+      <div class="member"><h3>Roy Yao</h3><p>Prepared system diagrams and the showcase presentation.</p></div>
+      <div class="member"><h3>Yumi Zhao</h3><p>Prototyped a gripper. Developed an early circle-detection prototype for the landing target.</p></div>
+    </div>
+
+    <h3>Acknowledgements</h3>
+    <p class="prose">Thanks to Valmik Prabhu for feedback throughout the project; Prof. Roberto Horowitz, Prof. Jean-Paul Tennant and the TAs for lectures and lab sections; and UAVs@Berkeley for the drone platform, the custom target and tools.</p>
+  </div>
+</section>
+
+<section id="materials">
+  <div class="section-inner">
+    <h2><span class="section-num">7</span>Materials</h2>
+    <ul class="link-grid">
+      <li><strong><a href="https://github.com/Grant12138/eecs106a-final-project">Code repository</a></strong><span>ROS 2 workspace, launch files and config</span></li>
+      <li><strong><a href="assets/video/demo_1209_0920.mp4">Demo video</a></strong><span>Dec 9 delivery, 77 s</span></li>
+      <li><strong><a href="assets/video/delivery_1209_0933.mp4">Onboard flight video</a></strong><span>Full 09:33 run with overlay</span></li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="section-inner">EECS C106A/206A Final Project · Fall 2026 · UC Berkeley · In collaboration with UAVs@Berkeley</div>
+</footer>
+
+<script>
+  // Highlight the menu item for the section in view.
+  const links = [...document.querySelectorAll('.nav ul a')];
+  const byId = Object.fromEntries(links.map(a => [a.getAttribute('href').slice(1), a]));
+  const observer = new IntersectionObserver(entries => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        links.forEach(a => a.classList.remove('active'));
+        byId[e.target.id]?.classList.add('active');
+      }
+    });
+  }, { rootMargin: '-40% 0px -55% 0px' });
+  document.querySelectorAll('main section').forEach(s => observer.observe(s));
+</script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 420" font-family="Inter, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f2a44"/>
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c8102e"/>
+    </marker>
+    <style>
+      .lbl { font-size: 13px; fill: #1d1f23; }
+      .m { font-size: 12px; fill: #5d636e; }
+      .it { font-style: italic; }
+    </style>
+  </defs>
+
+  <!-- ground -->
+  <rect x="0" y="360" width="520" height="60" fill="#eef2e6"/>
+  <line x1="0" y1="360" x2="520" y2="360" stroke="#8a9a6e" stroke-width="1.5"/>
+  <text class="m" x="12" y="400">ground plane, Down = D_ground</text>
+
+  <!-- bullseye on the ground (seen at an angle) -->
+  <g transform="translate(370,360)">
+    <ellipse rx="92" ry="13" fill="#fff" stroke="#d8d4ca"/>
+    <ellipse rx="80" ry="11" fill="#c8102e"/>
+    <ellipse rx="62" ry="8.6" fill="#fff"/>
+    <ellipse rx="44" ry="6.1" fill="#c8102e"/>
+    <ellipse rx="27" ry="3.7" fill="#fff"/>
+    <ellipse rx="10" ry="1.6" fill="#c8102e"/>
+  </g>
+
+  <!-- drone -->
+  <g transform="translate(120,78)">
+    <rect x="-34" y="-6" width="68" height="12" rx="4" fill="#1f2a44"/>
+    <line x1="-58" y1="-8" x2="58" y2="-8" stroke="#1f2a44" stroke-width="3"/>
+    <ellipse cx="-58" cy="-12" rx="22" ry="3" fill="#9aa3b5"/>
+    <ellipse cx="58" cy="-12" rx="22" ry="3" fill="#9aa3b5"/>
+    <rect x="-6" y="6" width="12" height="10" fill="#c8102e"/>
+  </g>
+  <text class="lbl" x="190" y="74">drone at p<tspan dy="4" font-size="10">n</tspan><tspan dy="-4">, attitude R</tspan><tspan dy="4" font-size="10">nb</tspan></text>
+
+  <!-- camera point -->
+  <circle cx="120" cy="96" r="4" fill="#c8102e"/>
+  <text class="lbl" x="56" y="122">camera c<tspan dy="4" font-size="10">n</tspan></text>
+
+  <!-- vertical (height) -->
+  <line x1="120" y1="100" x2="120" y2="358" stroke="#5d636e" stroke-dasharray="5 5"/>
+  <text class="m" x="0" y="0" text-anchor="middle" transform="translate(110,250) rotate(-90)">height = D_ground − c<tspan dy="4" font-size="9">n,D</tspan></text>
+
+  <!-- camera field of view -->
+  <path d="M120,96 L20,360 M120,96 L500,360" stroke="#c9ced8" stroke-width="1"/>
+  <text class="m" x="30" y="300">field of view</text>
+
+  <!-- unit ray r_n -->
+  <line x1="120" y1="96" x2="178" y2="157" stroke="#c8102e" stroke-width="3" marker-end="url(#ar)"/>
+  <text class="lbl" x="186" y="158" fill="#c8102e">r<tspan dy="4" font-size="10">n</tspan><tspan dy="-4"> = R</tspan><tspan dy="4" font-size="10">nb</tspan><tspan dy="-4"> R</tspan><tspan dy="4" font-size="10">bc</tspan><tspan dy="-4"> r</tspan><tspan dy="4" font-size="10">c</tspan></text>
+
+  <!-- scaled ray to the target -->
+  <line x1="178" y1="157" x2="366" y2="356" stroke="#c8102e" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#ar)"/>
+  <text class="lbl" x="282" y="248">s · r<tspan dy="4" font-size="10">n</tspan></text>
+
+  <!-- target point -->
+  <circle cx="370" cy="360" r="5" fill="#1f2a44"/>
+  <text class="lbl" x="392" y="342">target = c<tspan dy="4" font-size="10">n</tspan><tspan dy="-4"> + s · r</tspan><tspan dy="4" font-size="10">n</tspan></text>
+
+  <!-- NED axes -->
+  <g transform="translate(450,60)">
+    <line x1="0" y1="0" x2="40" y2="0" stroke="#1f2a44" stroke-width="1.4" marker-end="url(#a)"/>
+    <line x1="0" y1="0" x2="0" y2="40" stroke="#1f2a44" stroke-width="1.4" marker-end="url(#a)"/>
+    <text class="m" x="44" y="4">N</text>
+    <text class="m" x="-4" y="56">D</text>
+    <text class="m" x="-38" y="-10">local NED</text>
+  </g>
+</svg>
