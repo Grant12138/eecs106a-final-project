@@ -312,7 +312,7 @@
     <p class="prose note">Touchdown on the two recorded runs: 1 cm and 12 cm from center, by the drone's own estimate.</p>
 
     <h3>Pickup: tried many times, not yet</h3>
-    <div class="split">
+    <div class="split pickup">
       <div class="prose">
         <p>The pickup leg finds the ground marker, switches to the box below ~2.5 m, turns so the jaws close across the short side, and lands on it. It came close but never gripped reliably.</p>
         <div class="table-wrap">
@@ -327,7 +327,11 @@
         </div>
         <p>The margin was too small, and the pickup detector was heavy for a Pi 4: it slowed the camera driver and detections arrived late.</p>
       </div>
-      <figure class="figure-card"><img src="assets/img/pickup-margin.jpg" alt="Diagram: the box is 4.6 cm wide and the open jaws 7.1 cm, leaving 1.2 cm per side"></figure>
+      <figure class="figure-card"><img src="assets/img/pickup-margin.png" alt="Diagram: the box is 4.6 cm wide and the open jaws 7.1 cm, leaving 1.2 cm per side"></figure>
+      <figure class="pickup-clip">
+        <video src="assets/video/pickup_1209_1049.mp4" poster="assets/img/pickup-poster.jpg" controls muted playsinline preload="metadata"></video>
+        <figcaption>One attempt on Dec 9: the drone holds beside the marker, then comes down over the box.</figcaption>
+      </figure>
     </div>
   </div>
 </section>
@@ -367,14 +371,14 @@
     <h2><span class="section-num">6</span>Team</h2>
     <div class="team">
       <div class="member"><h3><a href="https://accelerator-thu.github.io/">Yufan Cao</a></h3><p>Led the initial project proposal and three-tier project planning. Established the initial ROS 2 workspace, codebase architecture, and documentation. Contributed to flight testing, landing-stage troubleshooting, and the theoretical presentation. Provided coding-agent resources to accelerate team-wide development.</p></div>
-      <div class="member"><h3>Grant Luo</h3><p>Led platform setup, camera calibration, and flight-stack integration. Implemented mission control and contributed to perception and field testing.</p></div>
-      <div class="member"><h3><a href="https://zimuwang-real.github.io/">Zimu Wang</a></h3><p>Added the ROS 2 interfaces, target estimator, and automated build and test workflow.</p></div>
-      <div class="member"><h3>Roy Yao</h3><p>Prepared system diagrams and the showcase presentation.</p></div>
-      <div class="member"><h3>Yumi Zhao</h3><p>Prototyped a gripper. Developed an early circle-detection prototype for the landing target.</p></div>
+      <div class="member"><h3><a href="www.linkedin.com/in/grantluo12138">Grant Luo</a></h3><p>Led platform setup, camera calibration and debugging, and flight-stack integration. Implemented mission control and led perception development and field testing.</p></div>
+      <div class="member"><h3><a href="https://zimuwang-real.github.io/">Zimu Wang</a></h3><p>Added the ROS 2 interfaces, designed and implemented the target estimator, and automated build and test workflow. Contributed to flight testing and field debugging.</p></div>
+      <div class="member"><h3><a href="">Roy Yao</a></h3><p>Diagnosed and traced deficiency in perception. Prepared system diagrams and the showcase presentation. Contributed to flight testing and field debugging.</p></div>
+      <div class="member"><h3><a href="https://yumi-z.github.io/">Yumi Zhao</a></h3><p>Designed and manufactured the gripper. Provided a prototype for perception. Implemented the microcontroller for the gripper. Contributed to flight testing and field debugging.</p></div>
     </div>
 
     <h3>Acknowledgements</h3>
-    <p class="prose">Thanks to Valmik Prabhu for feedback throughout the project; Prof. Roberto Horowitz, Prof. Jean-Paul Tennant and the TAs for lectures and lab sections; and UAVs@Berkeley for the drone platform, the custom target and tools.</p>
+    <p class="prose">Thanks to Valmik Prabhu for feedback throughout the project; Prof. Roberto Horowitz, Prof. Jean-Paul Tennant and the TAs for lectures and lab sections; and <a href="https://uav.studentorg.berkeley.edu/">UAVs@Berkeley</a> for the drone platform, the custom target and tools.</p>
   </div>
 </section>
 
@@ -392,7 +396,7 @@
 </main>
 
 <footer>
-  <div class="section-inner">EECS C106A/206A Final Project · Fall 2026 · UC Berkeley · In collaboration with UAVs@Berkeley</div>
+  <div class="section-inner">EECS C106A/206A Final Project · Fall 2026 · UC Berkeley · In collaboration with <a href="https://uav.studentorg.berkeley.edu/">UAVs@Berkeley</a></div>
 </footer>
 
 <script>

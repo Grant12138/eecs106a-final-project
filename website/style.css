@@ -303,3 +303,19 @@ main section:nth-of-type(even) .stat-row > div, main section:nth-of-type(even) .
   .cards3, .gripper, .phases { grid-template-columns: 1fr; }
 }
 .figure-card img[src*="pickup-margin"] { max-width: 320px; margin: 0 auto; }
+
+/* Pickup: text, the margin diagram, and a portrait clip of one attempt */
+.split.pickup { grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) 210px; gap: 28px; }
+.split.pickup .figure-card { padding: 16px; }
+.split.pickup .figure-card img { max-width: min(100%, 320px); }
+.split.pickup td.num { white-space: nowrap; }
+.pickup-clip video { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: var(--radius); background: #111; box-shadow: var(--shadow); }
+@media (max-width: 1000px) {
+  .split.pickup { grid-template-columns: minmax(0, 1fr) 210px; }
+  .split.pickup > .prose { grid-column: 1 / -1; }
+  .split.pickup .figure-card { padding: 24px; }
+}
+@media (max-width: 820px) {
+  .split.pickup { grid-template-columns: 1fr; }
+  .pickup-clip { width: 100%; max-width: 280px; margin-left: auto; margin-right: auto; }
+}
