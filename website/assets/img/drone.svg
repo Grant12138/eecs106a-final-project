@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges">
+  <title>X500 over a landing target</title>
+  <path fill="white" d="M6 0H26V1H28V2H30V4H31V6H32V26H31V28H30V30H28V31H26V32H6V31H4V30H2V28H1V26H0V6H1V4H2V2H4V1H6Z"/>
+  <path fill="#dc1729" fill-rule="evenodd" d="
+    M12 4H20V5H22V6H24V7H25V8H26V10H27V12H28V20H27V22H26V24H25V25H24V26H22V27H20V28H12V27H10V26H8V25H7V24H6V22H5V20H4V12H5V10H6V8H7V7H8V6H10V5H12Z
+    M13 8H19V9H21V10H22V11H23V13H24V19H23V21H22V22H21V23H19V24H13V23H11V22H10V21H9V19H8V13H9V11H10V10H11V9H13Z"/>
+
+  <g fill="#141414">
+    <g id="arm">
+      <path d="M8 8H11V10H13V12H14V14H12V13H10V11H8Z"/>
+      <path fill="#797979" d="M6 6H10V10H6Z"/>
+      <path d="M8 2H12V4H10V6H8V8H6V10H4V12H2V8H4V6H6V4H8Z"/>
+    </g>
+    <use href="#arm" transform="rotate(90 16 16)"/>
+    <use href="#arm" transform="rotate(180 16 16)"/>
+    <use href="#arm" transform="rotate(270 16 16)"/>
+    <path d="M12 12H20V20H12Z"/>
+    <path fill="#494949" d="M14 14H18V18H14Z"/>
+  </g>
+</svg>
