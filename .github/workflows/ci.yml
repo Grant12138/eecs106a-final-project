@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [x500]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PX4_MSGS_REPO: https://github.com/PX4/px4_msgs
+  PX4_MSGS_BRANCH: release/1.17
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container: ros:jazzy-ros-base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install apt dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            python3-opencv python3-pytest python3-yaml
+
+      # px4_msgs is cloned into src/ and built with the rest of the workspace.
+      # Its source, build and install dirs are cached together (keyed on the
+      # upstream commit) so colcon sees it as up to date on a cache hit.
+      - name: Resolve px4_msgs commit
+        id: px4
+        run: |
+          sha=$(git ls-remote "$PX4_MSGS_REPO" "refs/heads/$PX4_MSGS_BRANCH" | cut -f1)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Cache px4_msgs
+        id: px4-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            src/px4_msgs
+            build/px4_msgs
+            install/px4_msgs
+          key: px4_msgs-jazzy-${{ steps.px4.outputs.sha }}
+
+      - name: Clone px4_msgs
+        if: steps.px4-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p src
+          git clone --depth 1 --branch "$PX4_MSGS_BRANCH" "$PX4_MSGS_REPO" src/px4_msgs
+
+      - name: rosdep
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          rosdep update --rosdistro jazzy
+          # Install whatever new packages declare, then verify it all resolves.
+          rosdep install --from-paths src --ignore-src -y --rosdistro jazzy
+          rosdep check --from-paths src --ignore-src --rosdistro jazzy
+
+      - name: colcon build
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --event-handlers console_cohesion+
+
+      - name: colcon test
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source install/setup.bash
+          colcon test --packages-skip px4_msgs \
+            --event-handlers console_cohesion+ --return-code-on-test-failure
+          colcon test-result --verbose
